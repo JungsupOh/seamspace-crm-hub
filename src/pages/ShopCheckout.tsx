@@ -4,7 +4,7 @@ import { ArrowLeft, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { getCart, getCartTotal, clearCart, type CartItem } from '@/lib/shop';
+import { getCart, getCartTotal, clearCart, isNoShippingServiceOnly, type CartItem } from '@/lib/shop';
 import { formatPhone } from '@/lib/utils';
 import { notifyShopOrder } from '@/lib/telegram';
 import { toast } from 'sonner';
@@ -250,7 +250,11 @@ export default function ShopCheckout() {
         </div>
         ) : (
         <div className="bg-white rounded-2xl border border-border p-4">
-          <p className="text-sm text-teal-700">📱 디지털 상품은 알림톡으로 발송되어 별도 배송이 필요 없습니다.</p>
+          <p className="text-sm text-teal-700">
+            {isNoShippingServiceOnly(items)
+              ? '서비스 상품은 별도 배송이 필요 없습니다.'
+              : '📱 디지털 상품은 알림톡으로 발송되어 별도 배송이 필요 없습니다.'}
+          </p>
         </div>
         )}
 

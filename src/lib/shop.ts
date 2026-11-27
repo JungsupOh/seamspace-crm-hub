@@ -165,6 +165,15 @@ export function clearCart() {
 // 배송 불필요 상품 (디지털/알림톡 발송)
 const DIGITAL_PRODUCTS = new Set(['minddiary']);
 
+// 배송 불필요 서비스 상품 (알림톡·쿠폰 발급 없음, 결제만). 임시 최소 수정(CRM-030):
+// 정식 해결은 shop_products.requires_shipping 플래그. 그때 이 집합은 제거한다.
+// 배송지·배송비만 숨기고 쿠폰/알림톡 경로(DIGITAL_PRODUCTS)는 건드리지 않는다.
+export const NO_SHIPPING_SERVICE_PRODUCTS = new Set(['ms-rental-1127']);
+
+export function isNoShippingServiceOnly(cart: { productId: string }[]): boolean {
+  return cart.length > 0 && cart.every(item => NO_SHIPPING_SERVICE_PRODUCTS.has(item.productId));
+}
+
 import { calcShipping, type ShippingBreakdown } from '@/lib/shipping';
 
 export function getCartTotal(cart: CartItem[], address?: string): {
@@ -175,7 +184,9 @@ export function getCartTotal(cart: CartItem[], address?: string): {
   shippingBreakdown: ShippingBreakdown;
 } {
   const subtotal = cart.reduce((sum, item) => sum + item.unitPrice * item.qty, 0);
-  const hasPhysical = cart.some(item => !DIGITAL_PRODUCTS.has(item.productId));
+  const hasPhysical = cart.some(
+    item => !DIGITAL_PRODUCTS.has(item.productId) && !NO_SHIPPING_SERVICE_PRODUCTS.has(item.productId),
+  );
   const needsShipping = hasPhysical;
   // 고정 배송비 상품이 섞여 있으면 가장 비싼 것 하나만 적용한다.
   // 상품별로 합산하지 않는 이유: 이 스토어는 주문 1건에 배송비 1회 부과 구조다.

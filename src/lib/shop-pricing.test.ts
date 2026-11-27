@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { calcShipping } from './shipping';
-import { getCartTotal, optionPrice, optionLabel, qtyUnitFromLabel, type CartItem } from './shop';
+import { getCartTotal, optionPrice, optionLabel, qtyUnitFromLabel, isNoShippingServiceOnly, type CartItem } from './shop';
 
 const item = (o: Partial<CartItem> & { productId: string }): CartItem => ({
   productName: 'x', qty: 1, unitPrice: 10000, ...o,
@@ -128,5 +128,47 @@ describe('수량 단위 표시', () => {
     expect(qtyUnitFromLabel(undefined)).toBe('');
     expect(qtyUnitFromLabel(null)).toBe('');
     expect(qtyUnitFromLabel('')).toBe('');
+  });
+});
+
+describe('배송 없는 서비스 상품 (CRM-030 임시 수정, ms-rental-1127)', () => {
+  it('해당 상품만 담으면 배송이 필요 없고 배송비 0원이다', () => {
+    const r = getCartTotal([item({ productId: 'ms-rental-1127', unitPrice: 770000 })], '대전광역시 유성구');
+    expect(r.needsShipping).toBe(false);
+    expect(r.shippingFee).toBe(0);
+    expect(r.total).toBe(770000);
+  });
+
+  it('제주 주소여도 도서산간 추가금이 붙지 않는다', () => {
+    const r = getCartTotal([item({ productId: 'ms-rental-1127', unitPrice: 770000 })], '제주특별자치도 제주시');
+    expect(r.shippingFee).toBe(0);
+    expect(r.shippingBreakdown.remoteSurcharge).toBe(0);
+  });
+
+  it('실물 상품이 섞이면 배송이 필요하다 (다른 상품 동작 불변)', () => {
+    const r = getCartTotal([
+      item({ productId: 'ms-rental-1127', unitPrice: 770000 }),
+      item({ productId: 'boardgame', unitPrice: 10000 }),
+    ]);
+    expect(r.needsShipping).toBe(true);
+    expect(r.shippingFee).toBe(0); // 780,000원이라 5만원당 3,000원 할인으로 무료
+  });
+
+  it('다른 실물 상품은 여전히 배송이 필요하고 기본 배송비가 붙는다', () => {
+    const r = getCartTotal([item({ productId: 'boardgame', unitPrice: 30000 })]);
+    expect(r.needsShipping).toBe(true);
+    expect(r.shippingFee).toBe(3000);
+  });
+
+  it('마음일기(디지털)는 기존처럼 배송이 필요 없다 (DIGITAL_PRODUCTS 불변)', () => {
+    const r = getCartTotal([item({ productId: 'minddiary', unitPrice: 100000 })]);
+    expect(r.needsShipping).toBe(false);
+  });
+
+  it('isNoShippingServiceOnly: 해당 상품만 있을 때만 참', () => {
+    expect(isNoShippingServiceOnly([{ productId: 'ms-rental-1127' }])).toBe(true);
+    expect(isNoShippingServiceOnly([{ productId: 'ms-rental-1127' }, { productId: 'boardgame' }])).toBe(false);
+    expect(isNoShippingServiceOnly([{ productId: 'minddiary' }])).toBe(false);
+    expect(isNoShippingServiceOnly([])).toBe(false);
   });
 });
