@@ -4,7 +4,7 @@
 export const PRODUCT_COLS = [
   'id', 'name', 'description', 'price', 'original_price',
   'unit_qty', 'unit_label', 'options', 'image_url', 'detail_image_url',
-  'active', 'sort_order', 'shipping_fee',
+  'active', 'sort_order', 'shipping_fee', 'requires_shipping',
 ] as const;
 
 /** 상품 수 상한. 지금 카탈로그는 10개 미만이고, 늘어도 한 화면에 다 보여 준다. */

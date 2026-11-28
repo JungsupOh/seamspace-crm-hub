@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { calcShipping } from './shipping';
-import { getCartTotal, optionPrice, optionLabel, qtyUnitFromLabel, isNoShippingServiceOnly, type CartItem } from './shop';
+import { getCartTotal, optionPrice, optionLabel, qtyUnitFromLabel, isServiceOnly, isCheckoutSubmittable, type CartItem } from './shop';
 
 const item = (o: Partial<CartItem> & { productId: string }): CartItem => ({
   productName: 'x', qty: 1, unitPrice: 10000, ...o,
@@ -131,27 +131,51 @@ describe('수량 단위 표시', () => {
   });
 });
 
-describe('배송 없는 서비스 상품 (CRM-030 임시 수정, ms-rental-1127)', () => {
-  it('해당 상품만 담으면 배송이 필요 없고 배송비 0원이다', () => {
-    const r = getCartTotal([item({ productId: 'ms-rental-1127', unitPrice: 770000 })], '대전광역시 유성구');
+describe('배송 없는 서비스 상품 (CRM-030 — requires_shipping 플래그)', () => {
+  const service = (o: Partial<CartItem> & { productId: string }) => item({ requiresShipping: false, ...o });
+
+  it('플래그가 false 인 상품만 담으면 배송이 필요 없고 배송비 0원이다', () => {
+    const r = getCartTotal([service({ productId: 'ms-rental-1127', unitPrice: 770000 })], '대전광역시 유성구');
     expect(r.needsShipping).toBe(false);
     expect(r.shippingFee).toBe(0);
     expect(r.total).toBe(770000);
   });
 
   it('제주 주소여도 도서산간 추가금이 붙지 않는다', () => {
-    const r = getCartTotal([item({ productId: 'ms-rental-1127', unitPrice: 770000 })], '제주특별자치도 제주시');
+    const r = getCartTotal([service({ productId: 'ms-rental-1127', unitPrice: 770000 })], '제주특별자치도 제주시');
     expect(r.shippingFee).toBe(0);
     expect(r.shippingBreakdown.remoteSurcharge).toBe(0);
   });
 
-  it('실물 상품이 섞이면 배송이 필요하다 (다른 상품 동작 불변)', () => {
+  it('상품 id 가 아니라 플래그로 판단한다 — 어떤 id 든 false 면 배송 없음', () => {
+    const r = getCartTotal([service({ productId: 'some-future-service', unitPrice: 1500000 })]);
+    expect(r.needsShipping).toBe(false);
+    expect(r.shippingFee).toBe(0);
+  });
+
+  it('옛 장바구니 항목(플래그 없음)은 배송이 필요한 것으로 본다', () => {
+    const legacy = item({ productId: 'ms-rental-1127', unitPrice: 770000 });  // requiresShipping 필드 없음
+    const r = getCartTotal([legacy]);
+    expect(r.needsShipping).toBe(true);
+    expect(r.shippingFee).toBe(0);  // 77만원이라 5만원당 할인으로 무료
+  });
+
+  it('실물 상품이 섞이면 배송이 필요하다', () => {
     const r = getCartTotal([
-      item({ productId: 'ms-rental-1127', unitPrice: 770000 }),
+      service({ productId: 'ms-rental-1127', unitPrice: 770000 }),
       item({ productId: 'boardgame', unitPrice: 10000 }),
     ]);
     expect(r.needsShipping).toBe(true);
     expect(r.shippingFee).toBe(0); // 780,000원이라 5만원당 3,000원 할인으로 무료
+  });
+
+  it('디지털 + 서비스만 있으면 배송이 필요 없다', () => {
+    const r = getCartTotal([
+      service({ productId: 'ms-rental-1127', unitPrice: 770000 }),
+      item({ productId: 'minddiary', unitPrice: 40000 }),
+    ]);
+    expect(r.needsShipping).toBe(false);
+    expect(r.shippingFee).toBe(0);
   });
 
   it('다른 실물 상품은 여전히 배송이 필요하고 기본 배송비가 붙는다', () => {
@@ -165,10 +189,37 @@ describe('배송 없는 서비스 상품 (CRM-030 임시 수정, ms-rental-1127)
     expect(r.needsShipping).toBe(false);
   });
 
-  it('isNoShippingServiceOnly: 해당 상품만 있을 때만 참', () => {
-    expect(isNoShippingServiceOnly([{ productId: 'ms-rental-1127' }])).toBe(true);
-    expect(isNoShippingServiceOnly([{ productId: 'ms-rental-1127' }, { productId: 'boardgame' }])).toBe(false);
-    expect(isNoShippingServiceOnly([{ productId: 'minddiary' }])).toBe(false);
-    expect(isNoShippingServiceOnly([])).toBe(false);
+  it('isServiceOnly: 서비스 상품만 있을 때만 참', () => {
+    expect(isServiceOnly([{ productId: 'ms-rental-1127', requiresShipping: false }])).toBe(true);
+    expect(isServiceOnly([
+      { productId: 'ms-rental-1127', requiresShipping: false },
+      { productId: 'svc-outsource-1128', requiresShipping: false },
+    ])).toBe(true);
+    expect(isServiceOnly([
+      { productId: 'ms-rental-1127', requiresShipping: false },
+      { productId: 'boardgame' },
+    ])).toBe(false);
+    expect(isServiceOnly([{ productId: 'minddiary' }])).toBe(false);
+    expect(isServiceOnly([{ productId: 'ms-rental-1127' }])).toBe(false); // 옛 항목 = 배송 필요
+    expect(isServiceOnly([])).toBe(false);
+  });
+});
+
+describe('결제 화면 필수 입력 검사 (isCheckoutSubmittable)', () => {
+  const form = { name: '홍길동', phone: '010-0000-0000', email: 'a@b.com', zipcode: '', address: '' };
+
+  it('배송이 필요 없으면 이름·연락처·이메일만 있으면 된다', () => {
+    expect(isCheckoutSubmittable(form, false)).toBe(true);
+  });
+
+  it('배송이 필요하면 배송지가 있어야 한다', () => {
+    expect(isCheckoutSubmittable(form, true)).toBe(false);
+    expect(isCheckoutSubmittable({ ...form, zipcode: '34141', address: '대전광역시 유성구' }, true)).toBe(true);
+  });
+
+  it('이름·연락처·이메일은 배송 여부와 무관하게 필수다', () => {
+    expect(isCheckoutSubmittable({ ...form, name: ' ' }, false)).toBe(false);
+    expect(isCheckoutSubmittable({ ...form, phone: '' }, false)).toBe(false);
+    expect(isCheckoutSubmittable({ ...form, email: 'not-an-email' }, false)).toBe(false);
   });
 });

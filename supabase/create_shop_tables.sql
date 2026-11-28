@@ -15,6 +15,9 @@ CREATE TABLE IF NOT EXISTS shop_products (
   detail_image_url TEXT,
   active          BOOLEAN NOT NULL DEFAULT true,
   sort_order      INTEGER NOT NULL DEFAULT 0,
+  -- 배송 필요 여부 (CRM-030). false 면 배송지·배송비 없이 결제하는 서비스 상품.
+  -- 이미 만들어진 DB 는 supabase/migrations/20261208000000_shop_products_requires_shipping.sql 로 추가한다.
+  requires_shipping BOOLEAN NOT NULL DEFAULT true,
   created_at      TIMESTAMPTZ DEFAULT now()
 );
 

@@ -135,8 +135,8 @@ export default function ShopOrderLookup() {
                         </div>
                       </div>
 
-                      {/* 배송 */}
-                      {order.address !== '디지털 상품 (배송 없음)' && (
+                      {/* 배송 — 디지털·서비스 상품 주문은 배송지가 없다 */}
+                      {!order.address?.includes('배송 없음') && (
                         <div className="border-t pt-2 text-xs text-muted-foreground space-y-0.5">
                           <p className="font-medium text-foreground text-sm">배송지</p>
                           <p>[{order.zipcode}] {order.address} {order.address_detail}</p>

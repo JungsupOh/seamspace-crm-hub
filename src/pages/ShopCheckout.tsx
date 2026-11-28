@@ -4,7 +4,7 @@ import { ArrowLeft, Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { getCart, getCartTotal, clearCart, isNoShippingServiceOnly, type CartItem } from '@/lib/shop';
+import { getCart, getCartTotal, clearCart, getShopProduct, isCheckoutSubmittable, isServiceOnly, type CartItem } from '@/lib/shop';
 import { formatPhone } from '@/lib/utils';
 import { notifyShopOrder } from '@/lib/telegram';
 import { toast } from 'sonner';
@@ -32,6 +32,20 @@ export default function ShopCheckout() {
     const cart = getCart();
     if (cart.length === 0) { navigate('/shop/cart'); return; }
     setItems(cart);
+
+    // 장바구니는 담을 때의 requires_shipping 스냅샷을 들고 있다. 결제 직전에
+    // 상품을 다시 조회해 최신 DB 값으로 맞춘다 — 옛 장바구니(필드 없음)도 여기서
+    // 정확해진다. 조회에 실패하면 담을 때 값(없으면 배송 필요)을 그대로 쓴다.
+    let alive = true;
+    (async () => {
+      const fresh = await Promise.all(cart.map(async (item) => {
+        const product = await getShopProduct(item.productId);
+        if (!product) return item;
+        return { ...item, requiresShipping: product.requires_shipping !== false };
+      }));
+      if (alive) setItems(fresh);
+    })();
+    return () => { alive = false; };
   }, [navigate]);
 
   // 주소 입력에 따라 도서산간 배송비 재계산
@@ -67,7 +81,7 @@ export default function ShopCheckout() {
   };
 
   const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim());
-  const canSubmit = form.name.trim() && form.phone.trim() && emailValid && (!needsShipping || (form.zipcode && form.address));
+  const canSubmit = isCheckoutSubmittable(form, needsShipping);
 
   const handlePayment = async () => {
     if (!form.name.trim() || !form.phone.trim()) { toast.error('이름과 연락처를 입력해주세요'); return; }
@@ -251,7 +265,7 @@ export default function ShopCheckout() {
         ) : (
         <div className="bg-white rounded-2xl border border-border p-4">
           <p className="text-sm text-teal-700">
-            {isNoShippingServiceOnly(items)
+            {isServiceOnly(items)
               ? '서비스 상품은 별도 배송이 필요 없습니다.'
               : '📱 디지털 상품은 알림톡으로 발송되어 별도 배송이 필요 없습니다.'}
           </p>

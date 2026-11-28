@@ -569,7 +569,9 @@ export default function ShopOrders() {
                     </td>
                     <td className="px-3 py-2 text-right font-medium tabular-nums">{(o.total_amount ?? 0).toLocaleString()}원</td>
                     <td className="px-3 py-2 text-xs">
-                      {o.tracking_number ? (
+                      {(o.address ?? '').includes('배송 없음') ? (
+                        <span className="text-teal-700">서비스</span>
+                      ) : o.tracking_number ? (
                         <div>
                           <div>{o.carrier ?? '-'}</div>
                           <div className="font-mono text-[10px] text-muted-foreground">{o.tracking_number}</div>
@@ -708,9 +710,14 @@ function OrderDetailDialog(props: {
   });
 
   const items = itemsQuery.data ?? [];
-  const physicalItems = items.filter((it) => !DIGITAL_PRODUCTS.has(it.product_id));
+  // 배송이 필요 없는 주문인지는 결제 때 서버가 남긴 주소 문구로 판별한다
+  // (shop_order_items 에는 배송 여부 스냅샷을 두지 않았다 — CRM-030).
+  const noShippingOrder = (order.address ?? '').includes('배송 없음');
   const digitalItems  = items.filter((it) => DIGITAL_PRODUCTS.has(it.product_id));
+  const serviceItems  = noShippingOrder ? items.filter((it) => !DIGITAL_PRODUCTS.has(it.product_id)) : [];
+  const physicalItems = noShippingOrder ? [] : items.filter((it) => !DIGITAL_PRODUCTS.has(it.product_id));
   const hasDigital    = digitalItems.length > 0;
+  const hasService    = serviceItems.length > 0;
   const hasPhysical   = physicalItems.length > 0;
 
   // 디지털 아이템이 있는 경우만 발급 쿠폰 조회 (재발송용)
@@ -722,6 +729,7 @@ function OrderDetailDialog(props: {
 
   const physicalSubtotal = physicalItems.reduce((s, it) => s + (it.subtotal ?? 0), 0);
   const digitalSubtotal  = digitalItems.reduce((s, it) => s + (it.subtotal ?? 0), 0);
+  const serviceSubtotal  = serviceItems.reduce((s, it) => s + (it.subtotal ?? 0), 0);
 
   const handleResendAlimtok = async () => {
     const licenses = licensesQuery.data ?? [];
@@ -796,6 +804,7 @@ function OrderDetailDialog(props: {
               {order.status}
             </span>
             {hasDigital && hasPhysical && <Badge variant="outline" className="gap-1 text-[10px] border-violet-300 text-violet-700"><Package className="h-3 w-3" /> 혼합</Badge>}
+            {hasService && <Badge variant="outline" className="gap-1 text-[10px] border-teal-300 text-teal-700">서비스 (배송 없음)</Badge>}
           </DialogTitle>
         </DialogHeader>
 
@@ -908,6 +917,23 @@ function OrderDetailDialog(props: {
                     ))}
                   </div>
                 )}
+                {hasService && (
+                  <div className="rounded border divide-y text-xs">
+                    <div className="px-3 py-1.5 bg-teal-50 text-[10px] text-teal-700 flex justify-between">
+                      <span>서비스 (배송 없음)</span>
+                      <span>합계 {serviceSubtotal.toLocaleString()}원</span>
+                    </div>
+                    {serviceItems.map((it) => (
+                      <div key={it.id} className="px-3 py-2 flex justify-between">
+                        <div>
+                          <div>{it.product_name} {it.option && <span className="text-muted-foreground">({it.option})</span>}</div>
+                          <div className="text-muted-foreground">× {it.qty}</div>
+                        </div>
+                        <div className="text-right">{(it.subtotal ?? 0).toLocaleString()}원</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 {hasDigital && (
                   <div className="rounded border divide-y text-xs opacity-70">
                     <div className="px-3 py-1.5 bg-muted/30 text-[10px] text-muted-foreground flex justify-between">
@@ -979,7 +1005,12 @@ function OrderDetailDialog(props: {
 
           {/* 액션 */}
           <section className="flex gap-2 pt-2 border-t">
-            {next && (
+            {hasService && !hasPhysical && (
+              <p className="flex-1 text-xs text-teal-700 bg-teal-50 rounded px-3 py-2">
+                서비스 상품 주문입니다. 배송 준비·배송중 단계가 없습니다.
+              </p>
+            )}
+            {next && hasPhysical && (
               <Button onClick={handleAdvance} disabled={updating} className="flex-1">
                 {updating ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> :
                  next === '배송준비' ? <Package className="h-4 w-4 mr-1" /> :

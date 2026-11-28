@@ -43,6 +43,9 @@ export interface ShopProduct {
   active: boolean;
   sort_order: number;
   shipping_fee?: number | null;    // 이 상품만의 고정 배송비. null이면 공통 정책(3,000원 + 무료배송 할인)
+  // 배송이 필요한지 — DB shop_products.requires_shipping (CRM-030).
+  // 옛 응답·옛 장바구니에는 이 값이 없을 수 있으므로 '없으면 배송 필요'로 본다.
+  requires_shipping?: boolean;
 }
 
 export interface CartItem {
@@ -52,6 +55,7 @@ export interface CartItem {
   qty: number;
   unitPrice: number;
   shippingFee?: number;   // 담을 때의 상품 고정 배송비 스냅샷 (unitPrice와 같은 방식)
+  requiresShipping?: boolean;  // 담을 때의 배송 필요 여부 스냅샷. 없으면 true(배송 필요)
 }
 
 export interface ShopOrder {
@@ -162,16 +166,31 @@ export function clearCart() {
   }
 }
 
-// 배송 불필요 상품 (디지털/알림톡 발송)
+// 배송 불필요 상품 (디지털/알림톡 발송). 서비스형 상품과는 별개다 — 이 집합은
+// 쿠폰·알림톡 발급 경로를 타므로 동작을 바꾸지 않는다.
 const DIGITAL_PRODUCTS = new Set(['minddiary']);
 
-// 배송 불필요 서비스 상품 (알림톡·쿠폰 발급 없음, 결제만). 임시 최소 수정(CRM-030):
-// 정식 해결은 shop_products.requires_shipping 플래그. 그때 이 집합은 제거한다.
-// 배송지·배송비만 숨기고 쿠폰/알림톡 경로(DIGITAL_PRODUCTS)는 건드리지 않는다.
-export const NO_SHIPPING_SERVICE_PRODUCTS = new Set(['ms-rental-1127']);
+// 배송 여부는 상품 id가 아니라 DB 값(shop_products.requires_shipping)으로 판단한다.
+// 값이 없는 옛 장바구니 항목은 배송이 필요한 것으로 본다(안전한 기본값).
+export function itemNeedsShipping(item: { requiresShipping?: boolean }): boolean {
+  return item.requiresShipping !== false;
+}
 
-export function isNoShippingServiceOnly(cart: { productId: string }[]): boolean {
-  return cart.length > 0 && cart.every(item => NO_SHIPPING_SERVICE_PRODUCTS.has(item.productId));
+// 서비스형 상품만 담긴 장바구니인지 (디지털 상품은 제외 — 안내 문구가 다르다)
+export function isServiceOnly(cart: { productId: string; requiresShipping?: boolean }[]): boolean {
+  return cart.length > 0
+    && cart.every(item => !DIGITAL_PRODUCTS.has(item.productId) && !itemNeedsShipping(item));
+}
+
+// 결제 화면 필수 입력 검사 — 배송이 필요할 때만 배송지를 요구한다.
+export function isCheckoutSubmittable(
+  form: { name: string; phone: string; email: string; zipcode?: string; address?: string },
+  needsShipping: boolean,
+): boolean {
+  const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim());
+  const base = Boolean(form.name.trim() && form.phone.trim() && emailValid);
+  if (!base) return false;
+  return !needsShipping || Boolean(form.zipcode && form.address);
 }
 
 import { calcShipping, type ShippingBreakdown } from '@/lib/shipping';
@@ -185,7 +204,7 @@ export function getCartTotal(cart: CartItem[], address?: string): {
 } {
   const subtotal = cart.reduce((sum, item) => sum + item.unitPrice * item.qty, 0);
   const hasPhysical = cart.some(
-    item => !DIGITAL_PRODUCTS.has(item.productId) && !NO_SHIPPING_SERVICE_PRODUCTS.has(item.productId),
+    item => !DIGITAL_PRODUCTS.has(item.productId) && itemNeedsShipping(item),
   );
   const needsShipping = hasPhysical;
   // 고정 배송비 상품이 섞여 있으면 가장 비싼 것 하나만 적용한다.

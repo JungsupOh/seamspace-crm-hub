@@ -112,7 +112,11 @@ export default function ShopProductDetail() {
   const removePick = (label: string) => setPicks(prev => prev.filter(p => p.label !== label));
 
   const handleAddToCart = (): boolean => {
-    const ship = product.shipping_fee ? { shippingFee: product.shipping_fee } : {};
+    const ship = {
+      ...(product.shipping_fee ? { shippingFee: product.shipping_fee } : {}),
+      // 배송 여부도 담을 때 스냅샷한다 (DB shop_products.requires_shipping).
+      requiresShipping: product.requires_shipping !== false,
+    };
 
     if (needsOption) {
       if (picks.length === 0) {

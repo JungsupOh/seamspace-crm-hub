@@ -12,6 +12,8 @@
 import { CORS, confirmTossPayment, buildReceiptFields, jsonResponse } from "../_shared/toss.ts";
 import { notifyShopOrderTG } from "../_shared/telegram.ts";
 import { internalHeaders } from "../_shared/internal.ts";
+import { calcShipping } from "../_shared/shop-shipping.ts";
+import { validateOrder } from "./logic.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -77,6 +79,35 @@ Deno.serve(async (req: Request) => {
       return jsonResponse({ ok: true, alreadyProcessed: true });
     }
 
+    // ── Step 0: 배송 여부·금액을 DB 값으로 서버에서 다시 판단 ──
+    // 클라이언트가 보낸 requires_shipping/배송비를 믿지 않는다 (CRM-030).
+    const productIds = [...new Set(items.map((it) => it.productId))];
+    const productRes = await fetch(
+      `${SUPABASE_URL}/rest/v1/shop_products?id=in.(${productIds.map((id) => `"${String(id).replace(/"/g, "")}"`).join(",")})` +
+        `&select=id,requires_shipping,shipping_fee`,
+      { headers: DB_HEADERS },
+    );
+    if (!productRes.ok) {
+      console.error("[confirm-shop-payment] 상품 조회 실패:", productRes.status);
+      return jsonResponse({ error: "상품 정보를 확인할 수 없습니다." }, 502);
+    }
+    const productRows = await productRes.json() as Array<{ id: string; requires_shipping: boolean | null; shipping_fee: number | null }>;
+
+    const verdict = validateOrder({
+      items,
+      products: productRows,
+      shipping,
+      subtotal,
+      shippingFee,
+      discount,
+      amount,
+      calcShipping,
+    });
+    if (!verdict.ok) return jsonResponse({ error: verdict.error }, verdict.status);
+
+    const { needsShipping, noShippingAddress } = verdict;
+    const orderShippingFee = verdict.shippingFee;
+
     // ── Step 1: Toss 결제 승인 ────────────────────────
     const toss = await confirmTossPayment({ paymentKey, orderId, amount, secret: TOSS_SECRET });
     if (!toss.ok) {
@@ -97,12 +128,12 @@ Deno.serve(async (req: Request) => {
         customer_name:   customer.name,
         customer_phone:  phoneNorm,
         customer_email:  customer.email || null,
-        zipcode:         shipping?.zipcode || "",
-        address:         shipping?.address || "디지털 상품 (배송 없음)",
+        zipcode:         needsShipping ? (shipping?.zipcode || "") : "",
+        address:         needsShipping ? (shipping?.address || "") : noShippingAddress,
         address_detail:  shipping?.addressDetail || null,
         delivery_memo:   shipping?.memo || null,
         subtotal,
-        shipping_fee:    shippingFee,
+        shipping_fee:    orderShippingFee,
         discount:        discount ?? 0,
         coupon_code:     couponCode ?? null,
         total_amount:    amount,
@@ -288,9 +319,9 @@ Deno.serve(async (req: Request) => {
 
     // ── Step 5: 텔레그램 알림 (서버사이드) ─────────────
     const itemSummary = items.map(i => `${i.productName} × ${i.qty}`).join(", ");
-    const addressLine = shipping?.address
-      ? `${shipping.address}${shipping.addressDetail ? " " + shipping.addressDetail : ""}`
-      : "디지털 상품 (배송 없음)";
+    const addressLine = needsShipping
+      ? `${shipping?.address ?? ""}${shipping?.addressDetail ? " " + shipping.addressDetail : ""}`.trim()
+      : noShippingAddress;
     await notifyShopOrderTG({
       orderId,
       customerName: customer.name,
