@@ -39,7 +39,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas
 from reportlab.platypus import Frame, KeepInFrame, Paragraph
 
-from . import secret
+from . import fallback, secret
 from .emoji import to_markup
 from .emotions import EMOTION_ICONS
 
@@ -71,6 +71,9 @@ def ensure_fonts():
         return
     for name, rel in _FONTS.items():
         pdfmetrics.registerFont(TTFont(name, asset(rel)))
+    # 기본 폰트가 못 받는 글자(한자 등)의 폴백. fallback.split_runs() 가
+    # 이 네 개의 charToGlyph 를 조회하므로, 그보다 먼저 등록돼 있어야 한다.
+    fallback.ensure_font()
     _fonts_ready = True
 
 
@@ -214,13 +217,15 @@ def _fit(raw_text, style_of, frame_w, frame_h, limit, start_size):
     """
     avail_w, avail_h = avail(frame_w, frame_h)
     limit = min(limit, avail_h)
+    # 폰트 이름은 크기와 무관하게 고정이라 한 번만 읽는다.
+    primary_font = style_of(start_size).fontName
 
     size = start_size
-    para = Paragraph(to_markup(raw_text, size), style_of(size))
+    para = Paragraph(to_markup(raw_text, size, primary_font), style_of(size))
     _, h = para.wrap(avail_w, avail_h)
     while h >= limit and size > MIN_FONT_SIZE:
         size -= 0.5
-        para = Paragraph(to_markup(raw_text, size), style_of(size))
+        para = Paragraph(to_markup(raw_text, size, primary_font), style_of(size))
         _, h = para.wrap(avail_w, avail_h)
 
     if h >= limit:
@@ -344,7 +349,7 @@ def draw_diary_page(c, diary, alt_state):
             alignment=TA_JUSTIFY,
         )
 
-    para = Paragraph(to_markup(content, 10), body_style(10))
+    para = Paragraph(to_markup(content, 10, "Geurimilgi"), body_style(10))
     _, h = para.wrap(*avail(body_w, body_h_short))
 
     if h < (body_h_short - 15):

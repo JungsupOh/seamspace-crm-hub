@@ -27,6 +27,8 @@ import re
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 
+from . import fallback
+
 FONT_NAME = "NotoEmoji"
 _FONT_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "assets", "fonts", "NotoEmoji.ttf"
@@ -83,11 +85,15 @@ def _escape(text):
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def to_markup(text, font_size):
+def to_markup(text, font_size, primary_font=None):
     """
     사용자 텍스트를 Paragraph 용 마크업으로 바꾼다.
     이모지는 이모지 폰트로 조금 작게 감싸고, 나머지는 이스케이프한 글자 그대로 둔다.
     연속된 이모지는 한 번만 감싼다.
+
+    primary_font 를 주면, 그 폰트가 못 받는 글자(한자 등)만 폴백 폰트(Go Noto
+    Current)로 감싼다. None 이면 폴백 검사를 하지 않는다 — 호출부가 어떤 폰트로
+    찍을지 모를 때를 위한 하위호환이다.
 
     글자 크기를 줄여 가며 다시 배치할 때는 그 크기로 다시 불러야 한다.
     """
@@ -103,9 +109,21 @@ def to_markup(text, font_size):
     emo = []
 
     def flush_plain():
-        if plain:
-            out.append(_escape("".join(plain)))
-            plain.clear()
+        if not plain:
+            return
+        chunk = "".join(plain)
+        plain.clear()
+        if primary_font is None:
+            out.append(_escape(chunk))
+            return
+        for sub, use_fallback in fallback.split_runs(chunk, primary_font):
+            if use_fallback:
+                out.append(
+                    f'<font name="{fallback.FALLBACK_FONT_NAME}" size="{font_size}">'
+                    f'{_escape(sub)}</font>'
+                )
+            else:
+                out.append(_escape(sub))
 
     def flush_emo():
         if emo:
