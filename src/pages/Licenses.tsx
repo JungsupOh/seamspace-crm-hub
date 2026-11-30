@@ -308,7 +308,12 @@ function CouponSendDialog({ open, onClose }: CouponSendDialogProps) {
       // 수신자별 description: [기본명] [학교/기관(중복 제외)] [이름]
       const orgPart = r.org_name && r.org_name !== baseName ? r.org_name : null;
       const descParts = [baseName, orgPart, r.contact_name].filter(Boolean);
-      const description = (descParts.length > 0 ? descParts.join(' ') : baseName) + ' ' + suffix;
+      // 구매이용권은 재구매가 정상이라 mDiary 이름 중복(Coupon already exists)을 피하려 발급일시를 붙인다.
+      // 체험이용권은 중복 발급 방지가 목적이므로 이름을 그대로 둔다.
+      const stamp = sendType === 'buyer'
+        ? ' ' + new Date().toISOString().slice(0, 16).replace('T', ' ').replace(/:/g, '')
+        : '';
+      const description = (descParts.length > 0 ? descParts.join(' ') : baseName) + ' ' + suffix + stamp;
 
       // 1. 쿠폰 생성 (코드가 이미 있으면 스킵)
       if (!r.coupon_code) {
