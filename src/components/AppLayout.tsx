@@ -36,6 +36,15 @@ const ROLE_BADGE_CLASSES: Record<UserRole, string> = {
   guest: 'bg-gray-100 text-gray-600 dark:bg-gray-800/60 dark:text-gray-400',
 };
 
+// 어느 화면에서든 지금 보는 배포가 최신인지 확인하려고 하단에 빌드 정보를 둔다.
+function BuildBadge() {
+  return (
+    <p className="text-center text-[11px] text-muted-foreground py-2 border-t border-border select-text">
+      빌드 {__BUILD_INFO__.sha} · {__BUILD_INFO__.env} · {__BUILD_INFO__.at}
+    </p>
+  );
+}
+
 export function AppLayout({ children }: { children: ReactNode }) {
   const [dark, setDark] = useState(() => document.documentElement.classList.contains('dark'));
   const { userProfile, signOut, partnerLocale } = useAuth();
@@ -105,6 +114,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
             {children}
           </div>
         </main>
+        <BuildBadge />
       </div>
     );
   }
@@ -187,6 +197,7 @@ export function AppLayout({ children }: { children: ReactNode }) {
               {children}
             </div>
           </main>
+          <BuildBadge />
         </div>
       </div>
     </SidebarProvider>
