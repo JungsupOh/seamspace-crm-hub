@@ -533,8 +533,8 @@ def _blank_page(c, size):
     c.rect(0, 0, size[0], size[1], stroke=0, fill=1)
 
 
-def draw_flyleaf(c, size):
-    """맨 앞 간지 한 장(2면). 앞면 오른쪽 아래에 로켓, 뒷면은 비운다."""
+def _flyleaf_face(c, size):
+    """간지 앞면 — 종이색 바탕 + 오른쪽 아래 로켓. 맨 앞 간지와 뒤쪽 채움 면이 같이 쓴다."""
     _blank_page(c, size)
     draw_rocket(
         c,
@@ -542,6 +542,11 @@ def draw_flyleaf(c, size):
         FLYLEAF_BOTTOM_MM * mm,
         FLYLEAF_SIZE_MM * mm,
     )
+
+
+def draw_flyleaf(c, size):
+    """맨 앞 간지 한 장(2면). 앞면 오른쪽 아래에 로켓, 뒷면은 비운다."""
+    _flyleaf_face(c, size)
     c.showPage()
     _blank_page(c, size)      # 간지 뒷면
 
@@ -622,9 +627,16 @@ def render_volume(diaries, out, include_secret=True, pad_to=0, page=None, front=
         c.showPage()  # 다음 일기는 새 페이지에. 마지막 호출까지 해야 페이지가 확정된다.
         pages += 1
 
+    # 최소 분량·짝수를 맞추려고 뒤를 채우는 면. 맨 앞 간지와 같은 디자인을 쓴다 —
+    # 아무것도 없는 면이 수십 장 이어지면 파본처럼 보인다. 간지처럼 **종이 앞면(홀수
+    # 페이지)에만 로켓**을 넣고 뒷면은 비운다. 매 면마다 넣으면 같은 그림이 마주 보며
+    # 반복돼 과하다. 맨 앞 간지가 1페이지(앞면)이므로 홀수 페이지가 곧 종이 앞면이다.
     blanks = 0
     while pages < pad_to:
-        _blank_page(c, size)   # 본문과 같은 종이색. 비워 두면 흰 면이 되어 튄다
+        if (pages + 1) % 2 == 1:
+            _flyleaf_face(c, size)
+        else:
+            _blank_page(c, size)   # 본문과 같은 종이색. 비워 두면 흰 면이 되어 튄다
         c.showPage()
         pages += 1
         blanks += 1
