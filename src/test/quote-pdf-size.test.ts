@@ -1,4 +1,4 @@
-// CRM-031 회귀: 견적서 PDF 가 send-email-authed 첨부 상한(9MB, base64 길이 기준)을 넘지 않아야 한다.
+// CRM-031 회귀: 견적서 PDF 가 send-email-authed 첨부 상한을 넘지 않아야 한다.
 // 원인이었던 것: jsPDF 에 압축 설정이 없어 PNG 픽셀이 무압축으로 들어가
 // A4 한 장(html2canvas scale 2 = 1588×2246)이 약 10MB → base64 약 13.6MB 가 됐다.
 import { describe, it, expect } from 'vitest';
@@ -66,8 +66,9 @@ describe('견적서 PDF 용량 (CRM-031)', () => {
     expect(current * 10).toBeLessThan(MAX_TOTAL_BYTES);
   });
 
-  it('(원인 재현) 옛 설정(압축 없음)이면 첨부 상한을 넘는다', () => {
+  it('(원인 재현) 옛 설정(압축 없음)이면 그때 상한(9MB, base64 기준)을 넘었다', () => {
+    const LIMIT_AT_INCIDENT = 9 * 1024 * 1024; // 2026-12-06 에 15MB(원본)로 올리기 전 값
     const old = pdfBase64Length({ orientation: 'portrait', unit: 'mm', format: 'a4' }, undefined);
-    expect(old).toBeGreaterThan(MAX_ATTACHMENT_BYTES);
+    expect(old).toBeGreaterThan(LIMIT_AT_INCIDENT);
   });
 });

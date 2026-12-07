@@ -167,6 +167,26 @@ describe('H-3 본문 검증', () => {
       if (v.ok === false) expect(v.status).toBe(413);
     });
 
+    it('원본 15MB 첨부 1개는 통과, 15MB 를 넘으면 413 + 크기 안내 (2026-12-06)', () => {
+      const b64 = (raw: number) => Math.ceil(raw / 3) * 4;
+      expect(validateBody({ ...MAIL, attachments: att(1, b64(15 * 1024 * 1024)) }).ok).toBe(true);
+      const v = validateBody({ ...MAIL, attachments: att(1, b64(16 * 1024 * 1024)) });
+      expect(v.ok).toBe(false);
+      if (v.ok === false) {
+        expect(v.status).toBe(413);
+        expect(v.error).toContain('16.0MB');
+        expect(v.error).toContain('최대 15MB');
+      }
+    });
+
+    it('메일 한 통 원본 20MB 를 넘으면 413', () => {
+      const b64 = (raw: number) => Math.ceil(raw / 3) * 4;
+      expect(validateBody({ ...MAIL, attachments: att(2, b64(9.5 * 1024 * 1024)) }).ok).toBe(true);
+      const v = validateBody({ ...MAIL, attachments: att(2, b64(11 * 1024 * 1024)) });
+      expect(v.ok).toBe(false);
+      if (v.ok === false) expect(v.error).toContain('최대 20MB');
+    });
+
     it(`첨부 개수 상한 ${MAX_ATTACHMENTS}`, () => {
       expect(validateBody({ ...MAIL, attachments: att(MAX_ATTACHMENTS, 10) }).ok).toBe(true);
       expect(validateBody({ ...MAIL, attachments: att(MAX_ATTACHMENTS + 1, 10) }).ok).toBe(false);

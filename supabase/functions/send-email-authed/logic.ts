@@ -58,10 +58,21 @@ export function roleVerdict(profileRole: string | null | undefined): RoleVerdict
 // 상한은 CRM-022 의 실측값을 통과해야 한다:
 //   en 7개 2.82MB · ja 7개 약 4.60MB · ko 6개 약 4.58MB (원본 바이트)
 //   첨부는 base64 라 약 1.34배 → ja 기준 약 6.3MB.
-// 그래서 전체 12MB, 첨부 1개 9MB, 첨부 12개까지 허용한다.
+// 2026-12-06 James: 직원이 올리는 서류(스캔본 등)를 위해 **원본 파일 기준** 첨부 1개 15MB,
+// 메일 한 통 20MB 로 올린다. 검사는 base64 문자열 길이로 하므로 4/3 배로 환산한다.
+// 바깥 한도: Resend 는 base64 포함 메일 한 통 40MB, Edge Function 메모리 256MB → 여유 있음.
 
-export const MAX_TOTAL_BYTES = 12 * 1024 * 1024;
-export const MAX_ATTACHMENT_BYTES = 9 * 1024 * 1024;
+const MB = 1024 * 1024;
+export const MAX_ATTACHMENT_RAW_BYTES = 15 * MB;
+export const MAX_TOTAL_RAW_BYTES = 20 * MB;
+/** base64 길이 기준 상한 (원본 × 4/3) */
+export const MAX_ATTACHMENT_BYTES = Math.ceil(MAX_ATTACHMENT_RAW_BYTES / 3) * 4;
+export const MAX_TOTAL_BYTES = Math.ceil(MAX_TOTAL_RAW_BYTES / 3) * 4;
+
+/** base64 길이 → 사람이 읽는 원본 크기 (예: "16.2MB") */
+export function rawSizeLabel(base64Length: number): string {
+  return `${((base64Length * 3) / 4 / MB).toFixed(1)}MB`;
+}
 export const MAX_ATTACHMENTS = 12;
 export const MAX_RECIPIENTS = 10;
 export const MAX_CC = 10;
@@ -170,7 +181,10 @@ export function validateBody(raw: unknown): BodyVerdict {
         return { ok: false, status: 400, error: '첨부 내용이 없습니다.' };
       }
       if (content.length > MAX_ATTACHMENT_BYTES) {
-        return { ok: false, status: 413, error: '첨부 파일이 너무 큽니다.' };
+        return {
+          ok: false, status: 413,
+          error: `첨부 파일이 너무 큽니다: ${filename} ${rawSizeLabel(content.length)} (파일 하나 최대 ${MAX_ATTACHMENT_RAW_BYTES / MB}MB). 압축하거나 링크로 보내 주세요.`,
+        };
       }
       atts.push({ filename, content });
     }
@@ -179,7 +193,10 @@ export function validateBody(raw: unknown): BodyVerdict {
 
   const total = JSON.stringify(out).length;
   if (total > MAX_TOTAL_BYTES) {
-    return { ok: false, status: 413, error: '메일 용량이 너무 큽니다.' };
+    return {
+      ok: false, status: 413,
+      error: `메일 용량이 너무 큽니다: 첨부 합계 약 ${rawSizeLabel(total)} (메일 한 통 최대 ${MAX_TOTAL_RAW_BYTES / MB}MB). 나눠 보내 주세요.`,
+    };
   }
   return { ok: true, value: out };
 }
