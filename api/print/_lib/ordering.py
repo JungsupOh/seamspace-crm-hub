@@ -69,7 +69,13 @@ def _as_int(value, default=None):
         return default
 
 
-def save_order(order_ref, order, shipping, ctx, live):
+# 결제는 됐는데 스위트북 주문이 아직 안 들어간 상태. 관리자가 충전한 뒤 /print 에서 '제작 넣기'.
+#   AWAITING_CREDIT  충전금 부족(402) — 충전하면 넣을 수 있다
+#   ORDER_FAILED     그 밖의 이유로 주문 실패 — 원인을 보고 다시 넣는다
+HELD_STATUSES = ("AWAITING_CREDIT", "ORDER_FAILED")
+
+
+def save_order(order_ref, order, shipping, ctx, live, status=None):
     """
     주문 내역을 print_orders 에 남긴다. 실패해도 예외를 올리지 않는다 —
     호출부에서 주문 성공 응답을 막으면 안 되기 때문이다.
@@ -96,7 +102,7 @@ def save_order(order_ref, order, shipping, ctx, live):
         "shipping_fee": _as_int(ctx.get("shippingFee"), 0),
         "total_amount": _as_int(ctx.get("totalAmount"), 0),
         "vendor_cost": _as_int((order or {}).get("totalAmount")),
-        "status": (order or {}).get("orderStatus") or "ORDERED",
+        "status": status or (order or {}).get("orderStatus") or "ORDERED",
         "ordered_at": datetime.now(timezone.utc).isoformat(),
     }
     res = requests.post(
@@ -126,3 +132,67 @@ def require_shipping(shipping):
         if not (shipping.get(key) or "").strip()
     ]
     return missing
+
+
+def find_order(order_ref):
+    """
+    print_orders 에서 주문번호로 찾는다. 없으면 None.
+
+    결제 링크가 이미 쓰였는지 보는 데 쓴다. 조회가 실패하면 예외를 올린다 —
+    호출부가 '모름' 을 '없음' 으로 착각하지 않게.
+    """
+    base, key = supabase()
+    res = requests.get(
+        f"{base}/rest/v1/print_orders",
+        params={"order_ref": f"eq.{order_ref}", "select": "order_ref,status,ordered_at", "limit": "1"},
+        headers={"Authorization": f"Bearer {key}", "apikey": key},
+        timeout=20,
+    )
+    if not res.ok:
+        raise RuntimeError(f"HTTP {res.status_code}: {res.text[:200]}")
+    rows = res.json()
+    return rows[0] if rows else None
+
+
+def _rest_headers(key, extra=None):
+    h = {"Authorization": f"Bearer {key}", "apikey": key}
+    h.update(extra or {})
+    return h
+
+
+def held_orders():
+    """결제 완료 · 제작 대기 주문 (오래된 순)."""
+    base, key = supabase()
+    res = requests.get(
+        f"{base}/rest/v1/print_orders",
+        params={
+            "status": f"in.({','.join(HELD_STATUSES)})",
+            "select": "order_ref,status,vendor_env,diary_name,recipient_name,recipient_phone,postal_code,"
+                      "address1,address2,shipping_memo,book_uids,volumes,total_amount,ordered_at,created_at",
+            "order": "created_at.asc",
+        },
+        headers=_rest_headers(key),
+        timeout=20,
+    )
+    if not res.ok:
+        raise RuntimeError(f"HTTP {res.status_code}: {res.text[:200]}")
+    return res.json()
+
+
+def mark_ordered(order_ref, order):
+    """대기 주문을 스위트북에 넣은 뒤 기록을 고친다. 웹훅이 vendor_order_uid 로 이 행을 찾는다."""
+    base, key = supabase()
+    res = requests.patch(
+        f"{base}/rest/v1/print_orders",
+        params={"order_ref": f"eq.{order_ref}"},
+        headers=_rest_headers(key, {"Content-Type": "application/json", "Prefer": "return=minimal"}),
+        data=json.dumps({
+            "vendor_order_uid": (order or {}).get("orderUid"),
+            "vendor_cost": _as_int((order or {}).get("totalAmount")),
+            "status": (order or {}).get("orderStatus") or "ORDERED",
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }),
+        timeout=20,
+    )
+    if not res.ok:
+        raise RuntimeError(f"HTTP {res.status_code}: {res.text[:200]}")

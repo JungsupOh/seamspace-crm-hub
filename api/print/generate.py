@@ -45,6 +45,9 @@ class handler(BaseHTTPRequestHandler):
                 volume=int(body.get("volume") or 1),
                 volume_count=int(body.get("volumeCount") or 1),
                 display_name=body.get("name"),
+                # hold=True 면 스위트북에 올리지 않고 우리 버킷에만 보관한다.
+                # 관리자는 결제 링크로 고객에게 보내고, 결제가 되면 그때 올린다.
+                make_sweetbook_book=body.get("hold") is not True,
             )
             return send_json(self, out)
         except bookbuild.BuildError as e:

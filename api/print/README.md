@@ -243,6 +243,29 @@ Book Print API 의 `PHOTOBOOK_A5_SC`(A5 소프트커버). 50~200p, **2의 배수
 실수로 넣으면 되돌릴 수 없고, 공개글을 실수로 빼면 페이지 한 장이 빠지는 데 그친다.
 `generate` 는 제외를 요청했는데 판별이 불가능하면 409 로 막는다.
 
+## 결제 링크 (관리자 → 고객 결제)
+
+관리자는 결제하지 않는다. `/print` 에서 PDF 를 만들면 **스위트북에 보내지 않고 우리 버킷에만
+보관**한다(`generate` 의 `hold: true`). 여러 명이면 묶음에 담고, `결제 링크` 를 만들어 고객에게 보낸다.
+
+```
+관리자 /print ── PDF 생성(보관) ── 묶음 ── 결제 링크 생성(action=create, 서버가 금액 재계산·서명)
+고객 /shop/print/pay?t=… ── 내역 확인 ── 배송지 ── 토스 결제
+   └ /shop/print/pay/complete ── action=place
+        ① 보관 PDF → 스위트북 책 생성·업로드·최종화 (멱등 — 다시 불러도 책 하나)
+        ② 토스 승인 (①이 실패하면 승인 안 함 → 고객 돈 안 빠짐)
+        ③ 스위트북 주문 → print_orders
+           주문이 거절되면(충전금 부족 402 등) 결제는 그대로 두고 AWAITING_CREDIT / ORDER_FAILED 로 보관
+관리자 /print '결제 완료 · 제작 대기' ── 충전 후 제작 넣기(action=submit)
+```
+
+- 링크(7일)에는 보관 PDF 경로·금액·주문번호가 서명돼 있다. 같은 주문번호가 토스 orderId·스위트북
+  Idempotency-Key·`print_orders.order_ref` 라 한 링크로 두 번 결제·주문되지 않는다.
+- 고객 화면에는 충전금·대기 상태가 나오지 않는다. 대기 주문의 첫 알림톡은 제작 넣기 뒤(웹훅) 나간다.
+- 결제는 `SWEETBOOK_ENV=live` 일 때만 받는다. Sandbox 링크는 결제 없이 테스트 주문만 들어가고,
+  환경이 바뀌면 이전 링크는 쓸 수 없다(410).
+- 시험: `scripts/test_print_paylink.py`, `scripts/test_print_paylink_flow.py`
+
 ## 운영
 
 **환경변수** (Vercel 프로젝트)

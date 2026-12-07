@@ -1,17 +1,20 @@
 // /print — 일기 제본 PDF 생성 (관리자 전용)
 //
 // 흐름: 관리자 로그인 → 사용자 아이디 입력 → 일기 현황·견적 확인 → PDF 생성·다운로드
+//       → (여러 명이면 묶음에 담기) → 결제 링크를 만들어 고객에게 보낸다.
+//
+// **관리자는 결제하지 않는다.** PDF 는 우리 버킷에 보관만 하고(스위트북에는 안 보낸다),
+// 고객이 링크에서 배송지를 넣고 결제하면 그때 서버가 스위트북에 올리고 주문한다.
 //
 // /shop 처럼 공개 라우트지만, 심스페이스 일기 서버 관리자 계정으로만 들어올 수 있다.
 // 서버(api/print/login.py)가 허용목록으로 한 번 더 거른다 — 일기 조회 API가 대상
 // 사용자를 요청 본문의 username으로 정하기 때문에 화면 단속만으로는 부족하다.
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowLeft, BookOpen, CalendarClock, CalendarDays, CheckCircle2, Download, FileText, Loader2, LogOut, Package, PackagePlus, Scissors, Search, Trash2, TriangleAlert } from 'lucide-react';
+import { ArrowLeft, BookOpen, CalendarClock, CalendarDays, CheckCircle2, Copy, Download, FileText, Link2, Loader2, LogOut, Package, PackagePlus, RefreshCw, Scissors, Search, Trash2, TriangleAlert } from 'lucide-react';
 import { toast } from 'sonner';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { formatPhone } from '@/lib/utils';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -24,16 +27,15 @@ import {
   fetchStats, formatWon, formatYm, generateVolume, loadSession, login,
   requote, saveSession, SPLIT_MODE_LABEL,
   type DiaryStats, type GeneratedFile, type PrintSession, type Quote,
-  estimateOrder, placeOrder,
+  createPayLink, listHeldOrders, payLinkUrl, submitHeldOrder, viewPayLink,
+  type HeldOrder,
   type SplitMode,
   type Vendor,
-  type ShippingInput,
-  type SweetbookEstimate,
-  type PlacedOrder,
 } from '@/lib/print';
 import {
-  addToBundle, bundleBookUids, bundleOrderContext, bundleTotals, dropOrderedBooks,
-  loadBundle, makeBundleItem, removeFromBundle, saveBundle, type BundleItem,
+  addSentLink, addToBundle, bundleTotals, loadBundle, loadSentLinks, makeBundleItem,
+  payLinkPeople, removeFromBundle, saveBundle, saveSentLinks, setSentStatus,
+  type BundleItem, type SentLink,
 } from '@/lib/printBundle';
 
 export default function Print() {
@@ -72,25 +74,47 @@ export default function Print() {
   const [progress, setProgress] = useState('');
   const [files, setFiles] = useState<GeneratedFile[]>([]);
 
-  // 주문 — PDF 를 만들고 나면 스위트북 책이 이미 FINALIZED 로 올라가 있다.
-  const [ordering, setOrdering] = useState(false);
-  const [showShipping, setShowShipping] = useState(false);
-  const [shipping, setShipping] = useState<ShippingInput>({
-    recipientName: '', recipientPhone: '', postalCode: '', address1: '', address2: '', memo: '',
-  });
-  const [estimate, setEstimate] = useState<SweetbookEstimate | null>(null);
-  const [placed, setPlaced] = useState<PlacedOrder | null>(null);
-  // 배송지 입력 → 최종 확인 → 주문. 결제는 지금 받지 않는다.
-  const [confirming, setConfirming] = useState(false);
-  const addressDetailRef = useRef<HTMLInputElement>(null);
-
-  // 묶음 주문 — 여러 사용자의 책을 배송지 하나로 한 번에 주문한다.
+  // 묶음 — 여러 사용자의 PDF 를 결제 링크 하나(배송지 하나)로 보낸다.
   const [bundle, setBundle] = useState<BundleItem[]>(() => loadBundle());
-  // 배송지 입력·최종 확인이 지금 화면의 한 사람 주문인지, 묶음 주문인지
-  const [orderTarget, setOrderTarget] = useState<'single' | 'bundle'>('single');
   const bundleSum = useMemo(() => bundleTotals(bundle), [bundle]);
-  // 배송지·최종 확인 화면에 보일 판매가 — 묶음이면 사람별 상품 금액 합 + 배송비 한 번
-  const orderAmount = orderTarget === 'bundle' ? bundleSum.grandTotal : (quote?.grandTotal ?? 0);
+
+  // 결제 링크 — 만든 직후 보여 줄 링크와, 지금까지 보낸 링크 목록
+  const [linking, setLinking] = useState<'single' | 'bundle' | null>(null);
+  const [createdLink, setCreatedLink] = useState<SentLink | null>(null);
+  const [sentLinks, setSentLinks] = useState<SentLink[]>(() => loadSentLinks());
+  const [checking, setChecking] = useState<string | null>(null);
+
+  // 결제 완료 · 제작 대기 — 충전금이 모자라 스위트북 주문이 아직 안 들어간 주문
+  const [held, setHeld] = useState<{ creditBalance: number | null; orders: HeldOrder[] } | null>(null);
+  const [submitting, setSubmitting] = useState<string | null>(null);
+  const adminTicket = session?.adminTicket ?? null;
+
+  const loadHeld = useCallback(async () => {
+    if (!adminTicket) return;
+    try {
+      const res = await listHeldOrders(adminTicket);
+      setHeld({ creditBalance: res.creditBalance, orders: res.orders ?? [] });
+    } catch {
+      // 목록을 못 읽어도 나머지 화면은 그대로 쓴다.
+      setHeld(null);
+    }
+  }, [adminTicket]);
+
+  useEffect(() => { void loadHeld(); }, [loadHeld]);
+
+  async function submitHeld(o: HeldOrder) {
+    if (!adminTicket) return;
+    setSubmitting(o.orderRef);
+    try {
+      await submitHeldOrder(adminTicket, o.orderRef);
+      toast.success(`${o.orderRef} 제작 주문을 넣었습니다.`);
+      await loadHeld();
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : '제작 주문을 넣지 못했습니다.', { duration: 15000 });
+    } finally {
+      setSubmitting(null);
+    }
+  }
 
   function updateBundle(next: BundleItem[]) {
     setBundle(next);
@@ -98,10 +122,11 @@ export default function Print() {
   }
 
   // 스위트북 책이 다 올라간 상태여야 주문할 수 있다
-  const bookUids = files.map(f => f.book?.bookUid).filter(Boolean) as string[];
-  const canOrder = files.length > 0 && bookUids.length === files.length;
+  // 결제 링크로 보낼 수 있는 상태 — 모든 권의 PDF 가 우리 버킷에 보관돼 있어야 한다
+  const heldPaths = files.map(f => f.held?.path).filter(Boolean) as string[];
+  const canLink = files.length > 0 && heldPaths.length === files.length;
   // 지금 화면의 책이 이미 바구니에 들어 있는지 (같은 책을 두 번 담지 않게)
-  const inBundle = bookUids.length > 0 && bundle.some(i => i.volumes.some(v => bookUids.includes(v.bookUid)));
+  const inBundle = heldPaths.length > 0 && bundle.some(i => i.volumes.some(v => heldPaths.includes(v.held.path)));
 
   const monthsInRange = useMemo(() => {
     if (!stats || !range) return [];
@@ -149,11 +174,6 @@ export default function Print() {
     setProgress('');
     setShowSplitEditor(false);
     setAllowPadding(false);
-    // 묶음 주문의 배송지 입력 중이면 그대로 둔다 — 바구니는 조회 결과와 무관하다.
-    if (orderTarget === 'single') {
-      setShowShipping(false);
-      setEstimate(null);
-    }
   }
 
   async function handleSearch() {
@@ -257,7 +277,8 @@ export default function Print() {
         setProgress(`${quote.volumes.length}권 중 ${v.volume}권 만드는 중… (${v.pages}페이지)`);
         const file = await generateVolume(
           session.token, stats.username, v.from, v.to, includeSecret, vendor,
-          { volume: v.volume, volumeCount: quote.volumes.length, name: stats.name },
+          // hold — 스위트북에 올리지 않고 보관만 한다. 고객이 결제하면 그때 올린다.
+          { volume: v.volume, volumeCount: quote.volumes.length, name: stats.name, hold: true },
         );
         made.push(file);
         setFiles([...made]);
@@ -274,97 +295,102 @@ export default function Print() {
     }
   }
 
-  /** Daum 우편번호 검색. /shop 과 같은 스크립트를 쓴다. */
-  const openPostcode = () => {
-    const daum = (window as unknown as { daum?: { Postcode?: unknown } }).daum;
-    if (!daum?.Postcode) {
-      const script = document.createElement('script');
-      script.src = '//t1.daumcdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js';
-      script.onload = () => openPostcode();
-      document.head.appendChild(script);
+  function currentItem(): BundleItem | null {
+    if (!stats || !quote) return null;
+    return makeBundleItem({ username: stats.username, name: stats.name, includeSecret, quote, files });
+  }
+
+  /**
+   * 결제 링크를 만든다. 서버가 페이지 수로 금액을 다시 매겨 서명한다.
+   * 링크로 보낸 책은 바구니에서 뺀다 — 같은 책이 링크 두 개로 나가면 두 번 주문될 수 있다.
+   */
+  async function makeLink(source: 'single' | 'bundle') {
+    if (!session) return;
+    if (!session.adminTicket) {
+      toast.error('결제 링크 기능이 새로 생겨 다시 로그인해야 합니다.');
+      handleLogout();
       return;
     }
-    new (window as unknown as {
-      daum: { Postcode: new (o: { oncomplete: (d: { zonecode: string; address: string }) => void }) => { open: () => void } };
-    }).daum.Postcode({
-      oncomplete: (data) => {
-        setShipping(p => ({ ...p, postalCode: data.zonecode, address1: data.address }));
-        // 상세주소로 자연스럽게 넘어가게 포커스를 옮긴다
-        setTimeout(() => addressDetailRef.current?.focus(), 50);
-      },
-    }).open();
-  };
-
-  /** 결제창을 띄우기 전에 원가(충전금 차감 예정액)를 확인한다. */
-  async function openShipping(target: 'single' | 'bundle') {
-    const uids = target === 'bundle' ? bundleBookUids(bundle) : bookUids;
-    if (target === 'single' ? !canOrder : uids.length === 0) return;
-    setOrderTarget(target);
-    setOrdering(true);
-    try {
-      const est = await estimateOrder(uids);
-      setEstimate(est);
-      if (!est.creditSufficient) {
-        toast.error('스위트북 충전금이 부족합니다. 충전 후 다시 시도해 주세요.');
+    let items: BundleItem[];
+    if (source === 'bundle') {
+      items = bundle;
+    } else {
+      const it = currentItem();
+      if (!it) {
+        toast.error('보관되지 않은 권이 있어 링크를 만들 수 없습니다. PDF 를 다시 만들어 주세요.');
+        return;
       }
-      setShowShipping(true);
+      items = [it];
+    }
+    if (!items.length) return;
+
+    setLinking(source);
+    try {
+      const res = await createPayLink(session.adminTicket, payLinkPeople(items));
+      const link: SentLink = {
+        orderRef: res.orderRef, token: res.token, url: payLinkUrl(res.token),
+        names: res.people, books: res.books, amount: res.totalAmount, env: res.env,
+        createdAt: new Date().toISOString(), expiresAt: res.expiresAt, status: 'unpaid',
+      };
+      const nextSent = addSentLink(sentLinks, link);
+      setSentLinks(nextSent);
+      saveSentLinks(nextSent);
+      const sentUsers = new Set(items.map(i => i.username));
+      updateBundle(bundle.filter(i => !sentUsers.has(i.username)));
+      setCreatedLink(link);
+      if (source === 'single') { resetQuery(); setTarget(''); }
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : '견적 조회에 실패했습니다.');
+      const msg = e instanceof Error ? e.message : '결제 링크를 만들지 못했습니다.';
+      toast.error(msg, { duration: 15000 });
+      if (msg.includes('다시 로그인')) handleLogout();
     } finally {
-      setOrdering(false);
+      setLinking(null);
     }
   }
 
-  /** 최종 확인 후 제작 주문을 넣는다. 결제는 현재 받지 않는다. */
-  async function placeFinalOrder() {
-    setOrdering(true);
-    const isBundle = orderTarget === 'bundle';
-    const uids = isBundle ? bundleBookUids(bundle) : bookUids;
+  async function copyLink(link: SentLink) {
     try {
-      const res = await placeOrder({
-        bookUids: uids, shipping,
-        // 웹훅이 orderUid 로 들어왔을 때 수신자를 찾으려면 이 맥락이 저장돼 있어야 한다
-        context: isBundle ? bundleOrderContext(bundle) : {
-          username: stats?.username ?? target.trim(),
-          name: stats?.name || undefined,
-          vendor,
-          includeSecret,
-          volumes: (quote?.volumes ?? []).map(v => ({
-            volume: v.volume, from: v.from, to: v.to, pages: v.pages, price: v.price,
-          })),
-          productAmount: quote?.productTotal ?? 0,
-          shippingFee: quote?.shippingFee ?? 0,
-          totalAmount: quote?.grandTotal ?? 0,
-        },
-      });
-      setPlaced(res);
-      setConfirming(false);
-      setShowShipping(false);
-      // 주문이 들어간 책은 바구니에서 뺀다 — 한 사람 주문으로 넣은 책이 바구니에도
-      // 남아 있으면 묶음 주문 때 같은 책이 또 주문된다.
-      updateBundle(dropOrderedBooks(bundle, uids));
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : '주문에 실패했습니다.', { duration: 20000 });
-    } finally {
-      setOrdering(false);
+      await navigator.clipboard.writeText(link.url);
+      toast.success('결제 링크를 복사했습니다. 고객에게 보내 주세요.');
+    } catch {
+      toast.error('복사하지 못했습니다. 링크를 직접 선택해 복사해 주세요.');
     }
+  }
+
+  /** 고객이 결제했는지 확인한다 — 고객 화면과 같은 조회를 쓴다. */
+  async function checkLink(link: SentLink) {
+    setChecking(link.orderRef);
+    let status: SentLink['status'] = 'unpaid';
+    try {
+      const v = await viewPayLink(link.token);
+      status = v.paid ? 'paid' : 'unpaid';
+      toast.message(v.paid ? `${link.orderRef} 결제·주문 완료` : `${link.orderRef} 아직 결제 전입니다`);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : '확인하지 못했습니다.';
+      if (msg.includes('만료') || msg.includes('쓸 수 없습니다')) status = 'expired';
+      toast.error(msg);
+    } finally {
+      const next = setSentStatus(sentLinks, link.orderRef, status);
+      setSentLinks(next);
+      saveSentLinks(next);
+      setChecking(null);
+    }
+  }
+
+  function removeSentLink(orderRef: string) {
+    const next = sentLinks.filter(l => l.orderRef !== orderRef);
+    setSentLinks(next);
+    saveSentLinks(next);
   }
 
   /** 방금 만든 책을 묶음 바구니에 담고, 다음 사용자를 조회할 수 있게 화면을 비운다. */
   function addCurrentToBundle() {
-    if (!stats || !quote) return;
-    const item = makeBundleItem({
-      username: stats.username, name: stats.name, includeSecret, quote, files,
-    });
+    const item = currentItem();
     if (!item) {
-      toast.error('스위트북에 올라가지 않은 권이 있어 담을 수 없습니다. PDF 를 다시 만들어 주세요.');
+      toast.error('보관되지 않은 권이 있어 담을 수 없습니다. PDF 를 다시 만들어 주세요.');
       return;
     }
     const res = addToBundle(bundle, item);
-    if ('error' in res) {
-      toast.error(res.error);
-      return;
-    }
     updateBundle(res.items);
     toast.success(
       res.replaced
@@ -387,88 +413,6 @@ export default function Print() {
     document.body.appendChild(a);
     a.click();
     a.remove();
-  }
-
-  /** 배송지 입력 — 한 사람 주문과 묶음 주문이 같이 쓴다. */
-  function renderShippingForm() {
-    return (
-      <div className="rounded-xl border border-border p-4 space-y-3">
-        <div className="flex items-center justify-between">
-          <p className="font-medium text-sm">배송지</p>
-          {estimate && (
-            <span className={`text-[11px] rounded px-1.5 py-0.5 ${
-              estimate.env === 'live'
-                ? 'bg-rose-50 text-rose-700' : 'bg-amber-50 text-amber-700'}`}>
-              {estimate.env === 'live' ? '운영 · 실제 제작·결제' : '테스트(Sandbox) · 결제 없음'}
-            </span>
-          )}
-        </div>
-
-        <div className="grid grid-cols-2 gap-2">
-          <Input placeholder="받는 분 *" value={shipping.recipientName}
-            onChange={e => setShipping(p => ({ ...p, recipientName: e.target.value }))} />
-          <Input placeholder="연락처 *" inputMode="numeric"
-            value={shipping.recipientPhone}
-            onChange={e => setShipping(p => ({ ...p, recipientPhone: formatPhone(e.target.value) }))} />
-        </div>
-        <div className="flex gap-2">
-          <Input placeholder="우편번호 *" value={shipping.postalCode} readOnly
-            onClick={openPostcode} className="w-32 cursor-pointer bg-muted/40" />
-          <Button type="button" variant="outline" onClick={openPostcode}>
-            <Search className="h-4 w-4 mr-1.5" />우편번호 찾기
-          </Button>
-        </div>
-        <Input placeholder="주소 * (우편번호 찾기로 입력)" value={shipping.address1} readOnly
-          onClick={openPostcode} className="cursor-pointer bg-muted/40" />
-        <Input ref={addressDetailRef} placeholder="상세주소 (동·호수)" value={shipping.address2 ?? ''}
-          onChange={e => setShipping(p => ({ ...p, address2: e.target.value }))} />
-        <Input placeholder="배송 메모 (선택)" value={shipping.memo ?? ''}
-          onChange={e => setShipping(p => ({ ...p, memo: e.target.value }))} />
-
-        {estimate?.env === 'live' && (
-          <p className="rounded-lg bg-rose-50 border border-rose-200 p-2.5 text-xs text-rose-800">
-            운영 환경입니다. 결제가 <b>실제로 승인</b>되고 책이 <b>인쇄·배송</b>됩니다.
-          </p>
-        )}
-        {estimate && (
-          <div className="rounded-lg bg-muted/50 p-3 text-xs space-y-1">
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">결제 금액 (판매가)</span>
-              <span className="tabular font-medium">{formatWon(orderAmount)}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-muted-foreground">제작 원가 (충전금 차감)</span>
-              <span className="tabular">{formatWon(estimate.paidCreditAmount)}</span>
-            </div>
-            <div className="flex justify-between border-t pt-1 mt-1">
-              <span className="text-muted-foreground">충전금 잔액</span>
-              <span className={`tabular ${estimate.creditSufficient ? '' : 'text-red-600 font-medium'}`}>
-                {formatWon(estimate.creditBalance)}
-                {!estimate.creditSufficient && ' (부족)'}
-              </span>
-            </div>
-          </div>
-        )}
-
-        <div className="flex gap-2">
-          <Button variant="outline" className="flex-1"
-            onClick={() => setShowShipping(false)} disabled={ordering}>취소</Button>
-          <Button className="flex-[2]"
-            onClick={() => {
-              const miss = (['recipientName', 'recipientPhone', 'postalCode', 'address1'] as const)
-                .filter(k => !shipping[k].trim());
-              if (miss.length) {
-                toast.error('받는 분, 연락처, 우편번호, 주소를 입력해 주세요.');
-                return;
-              }
-              setConfirming(true);
-            }}
-            disabled={ordering || !estimate?.creditSufficient}>
-            최종 확인
-          </Button>
-        </div>
-      </div>
-    );
   }
 
   return (
@@ -555,16 +499,16 @@ export default function Print() {
               )}
             </div>
 
-            {/* ── 묶음 주문 바구니 ── 여러 사용자의 책을 배송지 하나로 한 번에 주문한다.
+            {/* ── 묶음 바구니 ── 여러 사용자의 책을 결제 링크 하나(배송지 하나)로 보낸다.
                 사용자를 바꿔 조회해도 남아 있어야 하므로 조회 결과와 따로 둔다. */}
             {bundle.length > 0 && (
               <div className="bg-white rounded-2xl border-2 border-primary/30 p-5 space-y-4">
                 <div className="flex items-baseline justify-between">
                   <p className="text-sm font-medium flex items-center gap-1.5">
                     <Package className="h-4 w-4 text-primary" />
-                    묶음 주문 · {bundleSum.people}명 · {bundleSum.books}권
+                    묶음 · {bundleSum.people}명 · {bundleSum.books}권
                   </p>
-                  <p className="text-[11px] text-muted-foreground">배송지 하나로 함께 보냅니다</p>
+                  <p className="text-[11px] text-muted-foreground">결제 링크 하나 · 배송지 하나로 함께 보냅니다</p>
                 </div>
 
                 <div className="rounded-xl border border-border divide-y">
@@ -588,7 +532,7 @@ export default function Print() {
                       <div className="flex items-center gap-3 shrink-0">
                         <span className="tabular font-medium">{formatWon(item.productTotal)}</span>
                         <button type="button" title="묶음에서 빼기"
-                          disabled={ordering || (showShipping && orderTarget === 'bundle')}
+                          disabled={linking !== null}
                           onClick={() => updateBundle(removeFromBundle(bundle, item.username))}
                           className="text-muted-foreground hover:text-red-600 disabled:opacity-40">
                           <Trash2 className="h-4 w-4" />
@@ -608,7 +552,7 @@ export default function Print() {
                       배송비 (한 번)
                       {bundleSum.shippingSaved > 0 && (
                         <span className="text-teal-700 ml-1.5 text-xs">
-                          따로 주문할 때보다 {formatWon(bundleSum.shippingSaved)} 적음
+                          따로 보낼 때보다 {formatWon(bundleSum.shippingSaved)} 적음
                         </span>
                       )}
                     </span>
@@ -620,18 +564,106 @@ export default function Print() {
                   </div>
                 </div>
 
-                {!placed && showShipping && orderTarget === 'bundle' ? renderShippingForm() : (
-                  <Button className="w-full h-12" onClick={() => void openShipping('bundle')}
-                    disabled={ordering || (showShipping && orderTarget === 'single')}>
-                    {ordering && orderTarget === 'bundle'
-                      ? <><Loader2 className="h-4 w-4 animate-spin mr-2" />금액 확인 중…</>
-                      : <>묶음 주문하기 · {formatWon(bundleSum.grandTotal)}</>}
-                  </Button>
-                )}
+                <Button className="w-full h-12" onClick={() => void makeLink('bundle')} disabled={linking !== null}>
+                  {linking === 'bundle'
+                    ? <><Loader2 className="h-4 w-4 animate-spin mr-2" />링크 만드는 중…</>
+                    : <><Link2 className="h-4 w-4 mr-2" />결제 링크 만들기 · {formatWon(bundleSum.grandTotal)}</>}
+                </Button>
                 <p className="text-[11px] text-muted-foreground">
-                  담은 책은 스위트북에 이미 만들어져 있고, 묶음 목록은 이 브라우저에 저장됩니다.
-                  다른 사용자를 조회해 책을 만든 뒤 계속 담을 수 있습니다.
+                  PDF 는 우리 저장소에 보관되고, 고객이 링크에서 결제하면 그때 인쇄 업체로 넘어갑니다.
+                  묶음 목록은 이 브라우저에 저장되며, 다른 사용자를 조회해 계속 담을 수 있습니다.
                 </p>
+              </div>
+            )}
+
+            {/* ── 결제 완료 · 제작 대기 ── 고객은 결제를 마쳤는데 충전금이 모자라 스위트북 주문이
+                아직 안 들어간 주문. 충전한 뒤 '제작 넣기'. 고객 화면에는 결제 완료로만 보인다. */}
+            {held && held.orders.length > 0 && (
+              <div className="bg-white rounded-2xl border-2 border-rose-300 p-5 space-y-3">
+                <div className="flex items-baseline justify-between">
+                  <p className="text-sm font-medium flex items-center gap-1.5 text-rose-700">
+                    <TriangleAlert className="h-4 w-4" />결제 완료 · 제작 대기 {held.orders.length}건
+                  </p>
+                  {held.creditBalance != null && (
+                    <p className="text-xs text-muted-foreground tabular">충전금 잔액 {formatWon(held.creditBalance)}</p>
+                  )}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  고객 결제는 끝났습니다. 스위트북 충전금을 채운 뒤 제작 넣기를 눌러 주세요.
+                  {(() => {
+                    const need = held.orders.reduce((n, o) => n + (o.creditNeeded ?? 0), 0);
+                    return need > 0 ? ` 필요한 원가 합계 약 ${formatWon(need)}.` : '';
+                  })()}
+                </p>
+                <div className="rounded-xl border border-border divide-y">
+                  {held.orders.map(o => (
+                    <div key={o.orderRef} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
+                      <div className="min-w-0">
+                        <p className="font-medium truncate">
+                          {o.names || '-'}
+                          <span className="text-xs text-muted-foreground font-normal ml-1.5">받는 분 {o.recipientName}</span>
+                        </p>
+                        <p className="text-xs text-muted-foreground tabular">
+                          {o.orderRef} · {o.books}권 · 결제 {formatWon(o.totalAmount)}
+                          {o.creditNeeded != null && ` · 원가 ${formatWon(o.creditNeeded)}`}
+                          {o.status === 'ORDER_FAILED' && <span className="text-rose-600"> · 주문 오류</span>}
+                        </p>
+                      </div>
+                      <Button size="sm" onClick={() => void submitHeld(o)} disabled={submitting !== null}>
+                        {submitting === o.orderRef ? <Loader2 className="h-4 w-4 animate-spin" /> : '제작 넣기'}
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+                <button type="button" onClick={() => void loadHeld()}
+                  className="text-xs text-muted-foreground hover:text-foreground flex items-center gap-1">
+                  <RefreshCw className="h-3 w-3" />다시 불러오기
+                </button>
+              </div>
+            )}
+
+            {/* ── 보낸 결제 링크 ── 다시 복사하고, 고객이 결제했는지 확인한다 */}
+            {sentLinks.length > 0 && (
+              <div className="bg-white rounded-2xl border border-border p-5 space-y-3">
+                <p className="text-sm font-medium flex items-center gap-1.5">
+                  <Link2 className="h-4 w-4" />보낸 결제 링크
+                </p>
+                <div className="rounded-xl border border-border divide-y">
+                  {sentLinks.map(l => {
+                    const expired = l.status === 'expired' || l.expiresAt * 1000 < Date.now();
+                    const badge = l.status === 'paid'
+                      ? <span className="text-[11px] rounded px-1.5 py-0.5 bg-teal-50 text-teal-700">결제 완료</span>
+                      : expired
+                        ? <span className="text-[11px] rounded px-1.5 py-0.5 bg-muted text-muted-foreground">만료</span>
+                        : <span className="text-[11px] rounded px-1.5 py-0.5 bg-amber-50 text-amber-700">결제 전</span>;
+                    return (
+                      <div key={l.orderRef} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
+                        <div className="min-w-0">
+                          <p className="font-medium truncate flex items-center gap-2">
+                            {l.names.join('·')} {badge}
+                            {l.env !== 'live' && <span className="text-[11px] text-amber-700">테스트</span>}
+                          </p>
+                          <p className="text-xs text-muted-foreground tabular">
+                            {l.orderRef} · {l.books}권 · {formatWon(l.amount)}
+                            {' · '}{new Date(l.expiresAt * 1000).toLocaleDateString('ko-KR')}까지
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button type="button" title="링크 복사" onClick={() => void copyLink(l)}
+                            className="text-muted-foreground hover:text-foreground"><Copy className="h-4 w-4" /></button>
+                          <button type="button" title="결제 여부 확인" onClick={() => void checkLink(l)}
+                            disabled={checking === l.orderRef}
+                            className="text-muted-foreground hover:text-foreground disabled:opacity-40">
+                            <RefreshCw className={`h-4 w-4 ${checking === l.orderRef ? 'animate-spin' : ''}`} />
+                          </button>
+                          <button type="button" title="목록에서 지우기 (링크는 그대로 유효)"
+                            onClick={() => removeSentLink(l.orderRef)}
+                            className="text-muted-foreground hover:text-red-600"><Trash2 className="h-4 w-4" /></button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             )}
 
@@ -1000,25 +1032,22 @@ export default function Print() {
                           다운로드 링크는 30분 뒤 만료됩니다. 만료되면 다시 만들어 주세요.
                         </p>
 
-                        {/* 주문 — PDF 를 만들 때 스위트북 책이 이미 FINALIZED 로 올라가 있어
-                            여기서는 주문만 남는다. 바로 주문하거나, 묶음에 담아 다른 사람 책과
-                            배송지 하나로 한꺼번에 주문한다. */}
-                        {canOrder && !placed && !(showShipping && orderTarget === 'single') && (
+                        {/* 보내기 — PDF 는 우리 저장소에 보관돼 있다. 바로 이 사람만 링크로 보내거나,
+                            묶음에 담아 다른 사람 책과 링크 하나(배송지 하나)로 보낸다. */}
+                        {canLink && (
                           <div className="grid grid-cols-2 gap-2">
                             <Button variant="outline" className="h-12" onClick={addCurrentToBundle}
-                              disabled={ordering || inBundle}>
+                              disabled={linking !== null || inBundle}>
                               <PackagePlus className="h-4 w-4 mr-2" />
                               {inBundle ? '묶음에 담김' : '묶음에 담기'}
                             </Button>
-                            <Button className="h-12" onClick={() => void openShipping('single')} disabled={ordering}>
-                              {ordering && orderTarget === 'single'
-                                ? <><Loader2 className="h-4 w-4 animate-spin mr-2" />금액 확인 중…</>
-                                : <>바로 주문 · {formatWon(quote?.grandTotal ?? 0)}</>}
+                            <Button className="h-12" onClick={() => void makeLink('single')} disabled={linking !== null}>
+                              {linking === 'single'
+                                ? <><Loader2 className="h-4 w-4 animate-spin mr-2" />링크 만드는 중…</>
+                                : <><Link2 className="h-4 w-4 mr-2" />결제 링크 · {formatWon(quote?.grandTotal ?? 0)}</>}
                             </Button>
                           </div>
                         )}
-
-                        {canOrder && !placed && showShipping && orderTarget === 'single' && renderShippingForm()}
                       </div>
                     )}
                   </div>
@@ -1033,149 +1062,49 @@ export default function Print() {
         </p>
       </main>
 
-      {/* ── 최종 확인 ── 주문은 되돌릴 수 없으므로 내용을 한 번 더 펼쳐 보여준다 */}
-      <Dialog open={confirming} onOpenChange={o => !ordering && setConfirming(o)}>
+      {/* ── 결제 링크 생성 완료 ── */}
+      <Dialog open={!!createdLink} onOpenChange={o => !o && setCreatedLink(null)}>
         <DialogContent className="max-w-md">
-          <DialogHeader>
-            <DialogTitle>주문 내용 확인</DialogTitle>
-          </DialogHeader>
-
-          <div className="space-y-4 text-sm">
-            {estimate?.env === 'live' && (
-              <p className="rounded-lg bg-rose-50 border border-rose-200 p-2.5 text-xs text-rose-800">
-                주문하면 책이 <b>실제로 인쇄·배송</b>되고 충전금이 차감됩니다. 되돌릴 수 없습니다.
-              </p>
-            )}
-
-            <div>
-              <p className="text-xs text-muted-foreground mb-1.5">
-                주문 내역{orderTarget === 'bundle' && ` · 묶음 ${bundleSum.people}명`}
-              </p>
-              {orderTarget === 'bundle' ? (
-                <div className="rounded-lg border border-border divide-y">
-                  {bundle.map(item => (
-                    <div key={item.username} className="px-3 py-2">
-                      <p className="font-medium">
-                        {item.name}
-                        <span className="text-xs text-muted-foreground font-normal ml-1.5">
-                          비밀글 {item.includeSecret ? '포함' : '제외'}
-                        </span>
-                      </p>
-                      {item.volumes.map(v => (
-                        <div key={v.bookUid} className="flex items-center justify-between text-xs text-muted-foreground">
-                          <span>
-                            {item.volumes.length > 1 && <b className="mr-1.5">{v.volume}권</b>}
-                            {formatYm(v.from)}{v.from !== v.to && ` ~ ${formatYm(v.to)}`}
-                          </span>
-                          <span className="tabular">
-                            {v.pages}p{v.blanks > 0 && ` (빈 ${v.blanks})`}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <>
-                  <div className="rounded-lg border border-border divide-y">
-                    {quote?.volumes.map(v => (
-                      <div key={v.volume} className="flex items-center justify-between px-3 py-2">
-                        <span>
-                          {quote.volumes.length > 1 && <b className="mr-1.5">{v.volume}권</b>}
-                          {formatYm(v.from)}{v.from !== v.to && ` ~ ${formatYm(v.to)}`}
-                        </span>
-                        <span className="text-muted-foreground tabular">
-                          {v.pages}p{v.blanks > 0 && ` (빈 ${v.blanks})`}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                  <p className="text-xs text-muted-foreground mt-1.5">
-                    {stats?.name}님 · 비밀글 {includeSecret ? '포함' : '제외'}
-                  </p>
-                </>
-              )}
-            </div>
-
-            <div>
-              <p className="text-xs text-muted-foreground mb-1.5">배송지</p>
-              <div className="rounded-lg bg-muted/40 p-3 space-y-0.5">
-                <p className="font-medium">
-                  {shipping.recipientName} <span className="text-muted-foreground font-normal">{shipping.recipientPhone}</span>
-                </p>
-                <p className="text-muted-foreground">
-                  ({shipping.postalCode}) {shipping.address1} {shipping.address2}
-                </p>
-                {shipping.memo && <p className="text-xs text-muted-foreground">메모: {shipping.memo}</p>}
-              </div>
-            </div>
-
-            <div className="rounded-lg border border-border p-3 space-y-1">
-              <div className="flex justify-between">
-                <span className="text-muted-foreground">
-                  판매가 ({orderTarget === 'bundle' ? bundleSum.books : quote?.volumes.length}권)
-                </span>
-                <span className="tabular font-medium">{formatWon(orderAmount)}</span>
-              </div>
-              {estimate && (
-                <div className="flex justify-between text-xs">
-                  <span className="text-muted-foreground">제작 원가 (충전금 차감)</span>
-                  <span className="tabular">{formatWon(estimate.paidCreditAmount)}</span>
-                </div>
-              )}
-              <p className="text-[11px] text-muted-foreground pt-1 border-t">
-                결제 단계는 지금 생략되어 있습니다. 주문만 접수됩니다.
-              </p>
-            </div>
-          </div>
-
-          <div className="flex gap-2 pt-1">
-            <Button variant="outline" className="flex-1"
-              onClick={() => setConfirming(false)} disabled={ordering}>돌아가기</Button>
-            <Button className="flex-[2]" onClick={placeFinalOrder} disabled={ordering}>
-              {ordering
-                ? <><Loader2 className="h-4 w-4 animate-spin mr-2" />주문 넣는 중…</>
-                : <>주문 완료하기</>}
-            </Button>
-          </div>
-        </DialogContent>
-      </Dialog>
-
-      {/* ── 주문 완료 ── */}
-      <Dialog open={!!placed} onOpenChange={o => !o && setPlaced(null)}>
-        <DialogContent className="max-w-sm">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2">
               <CheckCircle2 className="h-5 w-5 text-teal-600" />
-              주문이 완료되었습니다
+              결제 링크를 만들었습니다
             </DialogTitle>
           </DialogHeader>
-
-          {placed && (
+          {createdLink && (
             <div className="space-y-3 text-sm">
-              {placed.env !== 'live' && (
+              {createdLink.env !== 'live' && (
                 <p className="rounded-lg bg-amber-50 border border-amber-200 p-2 text-xs text-amber-800">
-                  테스트(Sandbox) 주문입니다. 실제로 제작되지 않습니다.
+                  테스트(Sandbox) 링크입니다. 결제 없이 주문만 접수되고 실제로 제작되지 않습니다.
                 </p>
               )}
               <div className="rounded-lg bg-muted/40 p-3 space-y-1.5">
                 <div className="flex justify-between">
+                  <span className="text-muted-foreground text-xs">대상</span>
+                  <span className="text-xs">{createdLink.names.join('·')} · {createdLink.books}권</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-muted-foreground text-xs">결제 금액</span>
+                  <span className="text-xs font-medium">{formatWon(createdLink.amount)}</span>
+                </div>
+                <div className="flex justify-between">
                   <span className="text-muted-foreground text-xs">주문번호</span>
-                  <span className="font-mono text-xs">{placed.order.orderUid}</span>
+                  <span className="font-mono text-xs">{createdLink.orderRef}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span className="text-muted-foreground text-xs">상태</span>
-                  <span className="text-xs">{placed.order.orderStatusDisplay}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground text-xs">받는 분</span>
-                  <span className="text-xs">{shipping.recipientName}</span>
+                  <span className="text-muted-foreground text-xs">유효기간</span>
+                  <span className="text-xs">{new Date(createdLink.expiresAt * 1000).toLocaleString('ko-KR')}까지</span>
                 </div>
               </div>
+              <Input readOnly value={createdLink.url} onFocus={e => e.target.select()} className="text-xs font-mono" />
+              <Button className="w-full" onClick={() => void copyLink(createdLink)}>
+                <Copy className="h-4 w-4 mr-2" />링크 복사
+              </Button>
               <p className="text-xs text-muted-foreground">
-                제작·배송 진행 상황은 스위트북 파트너 포털에서 확인할 수 있습니다.
+                고객이 이 링크에서 배송지를 입력하고 결제하면, 그때 인쇄 업체로 넘어가 제작이 시작됩니다.
+                결제 전에는 아무것도 인쇄되지 않습니다. 보낸 링크는 화면의 &lsquo;보낸 결제 링크&rsquo;에서 다시
+                복사하고 결제 여부를 확인할 수 있습니다.
               </p>
-              <Button className="w-full" onClick={() => setPlaced(null)}>확인</Button>
             </div>
           )}
         </DialogContent>

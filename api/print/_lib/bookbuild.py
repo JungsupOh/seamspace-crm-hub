@@ -61,6 +61,15 @@ def make_cover(vendor, spec, pages, display_name, ym_from, ym_to, volume, volume
     }
 
 
+def book_ref(username, ym_from, ym_to, stamp):
+    """스위트북 externalRef·Idempotency-Key. 같은 PDF 면 같은 값 — 책이 두 번 생기지 않는다."""
+    return f"PRINT-{username}-{ym_from}-{ym_to}-{stamp}"
+
+
+def book_title(display_name, ym_from, ym_to):
+    return f"{display_name} {ym_label(ym_from)}~{ym_label(ym_to)}"
+
+
 def make_book(spec, contents_pdf, cover_pdf, pages, username, display_name,
               ym_from, ym_to, stamp):
     """
@@ -69,8 +78,8 @@ def make_book(spec, contents_pdf, cover_pdf, pages, username, display_name,
     멱등 키에 stamp 를 넣는다. 같은 구간을 다시 만들면 새 책이 되는 게 맞다 —
     표지 이름이나 비밀글 포함 여부가 달라졌을 수 있기 때문이다.
     """
-    ref = f"PRINT-{username}-{ym_from}-{ym_to}-{stamp}"
-    title = f"{display_name} {ym_label(ym_from)}~{ym_label(ym_to)}"
+    ref = book_ref(username, ym_from, ym_to, stamp)
+    title = book_title(display_name, ym_from, ym_to)
     book = sweetbook.create_book(spec, title, pages, ref, idempotency_key=ref)
     uid = book["bookUid"]
 
@@ -139,9 +148,10 @@ def build_volume(token, username, ym_from, ym_to, *, include_secret=True,
 
     stamp = datetime.now().strftime("%Y%m%d%H%M%S")
     name = f"{ym_from}_{ym_to}_{username}_inner.pdf"
+    inner_key = storage.safe_key(f"{username}/{stamp}_{name}")
     out = {
         "name": name,
-        "url": storage.upload_pdf(f"{username}/{stamp}_{name}", data),
+        "url": storage.upload_pdf(inner_key, data),
         "vendor": vendor,
         "pages": result["pages"],
         "blanks": result.get("blanks", 0),
@@ -157,9 +167,10 @@ def build_volume(token, username, ym_from, ym_to, *, include_secret=True,
     # 파일명은 전부 영문으로 둔다. Supabase Storage 는 객체 키에 한글을 받지 않고
     # (InvalidKey) 키가 URL 경로로도 들어가므로, 이름과 키를 같게 유지하는 쪽이 낫다.
     cover_name = f"{ym_from}_{ym_to}_{username}_cover.pdf"
+    cover_key = storage.safe_key(f"{username}/{stamp}_{cover_name}")
     out["cover"] = {
         "name": cover_name,
-        "url": storage.upload_pdf(f"{username}/{stamp}_{cover_name}", cover_pdf),
+        "url": storage.upload_pdf(cover_key, cover_pdf),
         "bytes": len(cover_pdf),
         **cover_info,
     }
@@ -172,4 +183,40 @@ def build_volume(token, username, ym_from, ym_to, *, include_secret=True,
             spec, data, cover_pdf, result["pages"], username, display_name,
             ym_from, ym_to, stamp,
         )
+    elif spec:
+        # 스위트북에 아직 보내지 않고 우리 버킷에 보관만 한다(관리자 → 결제 링크).
+        # 고객이 결제하면 publish_held() 가 이 값으로 책을 만든다.
+        out["held"] = {
+            "path": inner_key,
+            "coverPath": cover_key,
+            "pages": result["pages"],
+            "spec": spec,
+            "title": book_title(display_name, ym_from, ym_to),
+            "ref": book_ref(username, ym_from, ym_to, stamp),
+        }
     return out
+
+
+def publish_held(held):
+    """
+    보관해 둔 PDF 로 스위트북 책을 만들어 FINALIZED 까지 올리고 bookUid 를 돌려준다.
+
+    결제 링크로 결제가 들어올 때 부른다. **다시 불러도 책이 두 번 생기지 않는다** —
+    책 생성에 PDF 를 만들 때 정한 ref 를 Idempotency-Key 로 넣고, 이미 올라간 PDF(409)는
+    건너뛰고, 최종화는 원래 멱등이다. 승인 직전 단계가 중간에 끊겨 고객이 다시
+    시도하는 경우를 위한 것이다.
+    """
+    contents_pdf = storage.download_pdf(held["path"])
+    cover_pdf = storage.download_pdf(held["coverPath"])
+    book = sweetbook.create_book(
+        held["spec"], held["title"], int(held["pages"]), held["ref"], idempotency_key=held["ref"],
+    )
+    uid = book["bookUid"]
+    for kind, pdf in (("cover", cover_pdf), ("contents", contents_pdf)):
+        try:
+            sweetbook.upload_pdf(uid, kind, pdf)
+        except sweetbook.SweetbookError as e:
+            if e.status != 409:      # 409 = 이미 올라가 있음(재시도)
+                raise
+    sweetbook.finalize(uid)
+    return uid

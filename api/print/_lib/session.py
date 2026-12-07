@@ -126,3 +126,71 @@ def read_ticket(token, username):
     if not uids:
         raise SessionError("주문할 책이 없습니다. PDF 를 먼저 만들어 주세요.", status=400)
     return {"bookUids": uids, "amount": int(d.get("a") or 0), "volumes": d.get("v") or []}
+
+
+# ── 관리자 티켓 ──────────────────────────────────────
+# 관리자 화면은 mDiary 토큰만 들고 있어서, 서버가 "이 요청을 관리자가 보냈는지" 를 알 수 없다.
+# 대부분은 mDiary 가 막아 주지만 **결제 링크**는 우리 서버가 금액을 서명해 주는 일이라
+# mDiary 에 맡길 수 없다. 로그인 때 허용목록을 통과한 아이디를 서명해 둔다.
+ADMIN_TTL = 12 * 60 * 60
+
+
+def make_admin(username):
+    return _encode({"k": "a", "u": username}, ADMIN_TTL)
+
+
+def read_admin(token):
+    d = _decode(token, "a")
+    username = (d.get("u") or "").strip()
+    if not username:
+        raise SessionError("관리자 로그인 정보가 비어 있습니다. 다시 로그인해 주세요.")
+    return username
+
+
+# ── 결제 링크 ────────────────────────────────────────
+# 관리자가 만든 책을 고객이 배송지 입력·결제·주문까지 하게 보내는 링크.
+# 책 번호·금액·주문번호를 서명해 묶는다 — 고객 쪽에서 금액을 깎거나 책을 바꿀 수 없다.
+#
+# **한 번만 쓰인다.** 주문번호(r)를 토스 orderId 로 그대로 쓰므로 같은 링크로 두 번
+# 결제되지 않고(토스가 중복 orderId 를 거부), 스위트북 주문도 같은 값을 Idempotency-Key
+# 로 넣는다. 주문이 들어가면 print_orders.order_ref 에 남아 링크 화면이 '완료' 로 바뀐다.
+#
+# 7일 — 고객이 배송지를 정하고 결제하기까지 며칠 걸릴 수 있다.
+PAYLINK_TTL = 7 * 24 * 60 * 60
+
+
+def make_paylink(ref, env, people, product, shipping, amount):
+    """
+    people: [{u, n, s, v: [{no, f, t, p, bl, pr, ip, cp, ti, rf}]}]
+            u 아이디 · n 이름 · s 비밀글 포함 · no 권 · f/t 구간 · p 페이지 · bl 빈 면 · pr 가격
+            ip/cp 보관된 내지·표지 PDF 경로 · ti 책 제목 · rf 스위트북 멱등 키
+    **스위트북 책 번호가 아니라 보관된 PDF 를 묶는다.** 결제 전에는 스위트북에 아무것도
+    보내지 않고, 결제가 되면 이 PDF 로 책을 만든다.
+    """
+    return _encode(
+        {"k": "p", "r": ref, "e": env, "pp": people, "c": int(time.time()),
+         "pa": int(product), "sh": int(shipping), "a": int(amount)},
+        PAYLINK_TTL,
+    )
+
+
+def read_paylink(token):
+    try:
+        d = _decode(token, "p")
+    except SessionError as e:
+        # 고객이 보는 말로 바꾼다 — '로그인' 이야기는 이 화면에 맞지 않는다.
+        if "만료" in str(e):
+            raise SessionError("결제 링크가 만료되었습니다. 담당자에게 새 링크를 요청해 주세요.", status=410)
+        raise SessionError("결제 링크가 올바르지 않습니다. 받은 링크를 다시 확인해 주세요.", status=400)
+    people = d.get("pp") or []
+    vols = [v for p in people for v in (p.get("v") or [])]
+    if not d.get("r") or not vols or not all(v.get("ip") and v.get("cp") and v.get("rf") for v in vols):
+        raise SessionError("결제 링크에 주문할 책이 없습니다.", status=400)
+    return {
+        "ref": d["r"], "env": d.get("e") or "sandbox", "people": people,
+        "productAmount": int(d.get("pa") or 0), "shippingFee": int(d.get("sh") or 0),
+        "amount": int(d.get("a") or 0), "exp": int(d.get("exp") or 0),
+        # 책(PDF)을 만든 시각에 가깝다 — 담기 직후 링크를 만드니까. 그 뒤에 쓴 일기는
+        # 책에 없다는 걸 고객 화면에 알린다.
+        "createdAt": int(d.get("c") or 0),
+    }

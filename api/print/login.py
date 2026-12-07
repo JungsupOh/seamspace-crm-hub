@@ -11,7 +11,7 @@ from http.server import BaseHTTPRequestHandler
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from _lib import mdiary
+from _lib import mdiary, session as signed
 from _lib.http import read_json, send_json
 
 
@@ -33,12 +33,20 @@ class handler(BaseHTTPRequestHandler):
                     403,
                 )
 
+            # 결제 링크를 만들 때 서버가 관리자임을 확인하는 표. 서명 키가 없으면
+            # 링크 기능만 못 쓰고 로그인은 그대로 된다.
+            try:
+                admin_ticket = signed.make_admin(session["username"])
+            except signed.SessionError:
+                admin_ticket = None
+
             return send_json(
                 self,
                 {
                     "token": session["token"],
                     "username": session["username"],
                     "name": session["name"],
+                    "adminTicket": admin_ticket,
                 },
             )
         except mdiary.MDiaryError as e:

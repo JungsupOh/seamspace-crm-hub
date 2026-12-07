@@ -11,6 +11,8 @@ export interface PrintSession {
   token: string;
   username: string;
   name: string;
+  /** 서버가 관리자임을 확인하는 서명 표. 결제 링크를 만들 때 쓴다(옛 로그인엔 없다). */
+  adminTicket?: string | null;
 }
 
 export interface MonthCount {
@@ -192,6 +194,19 @@ export interface PlacedOrder {
              receiptUrl: string | null; totalAmount: number };
 }
 
+/**
+ * 스위트북에 올리지 않고 우리 버킷에 보관해 둔 PDF (generate hold=True).
+ * 결제 링크로 고객이 결제하면 서버가 이걸로 스위트북 책을 만든다.
+ */
+export interface HeldPdf {
+  path: string;
+  coverPath: string;
+  pages: number;
+  spec: string;
+  title: string;
+  ref: string;
+}
+
 export interface GeneratedFile {
   name: string;
   url: string;
@@ -199,7 +214,8 @@ export interface GeneratedFile {
   pages: number;
   blanks?: number;      // 업체 페이지 규칙을 맞추려고 채운 빈 페이지
   cover?: CoverFile;    // 표지 PDF — 업체 무관하게 항상 만들어진다
-  book?: SweetbookBook; // 스위트북 모드일 때만. 이미 FINALIZED 상태다
+  book?: SweetbookBook; // 바로 올린 경우(고객 직접 주문). 이미 FINALIZED 상태다
+  held?: HeldPdf;       // 보관만 한 경우(관리자 → 결제 링크)
   bytes: number;
   skipped: { id: number | null; date: string | null; reason: string }[];
 }
@@ -254,7 +270,7 @@ export const SPLIT_MODE_LABEL: Record<SplitMode, string> = {
 export function generateVolume(
   token: string, username: string, from: string, to: string,
   includeSecret = true, vendor?: Vendor,
-  opts?: { volume?: number; volumeCount?: number; name?: string },
+  opts?: { volume?: number; volumeCount?: number; name?: string; hold?: boolean },
 ) {
   return post<GeneratedFile>('generate', {
     token, username, from, to, includeSecret, vendor, ...opts,
@@ -326,4 +342,99 @@ export function formatWon(n: number) {
 export function formatYm(ym: string) {
   const [y, m] = ym.split('-');
   return `${y}년 ${Number(m)}월`;
+}
+
+// ── 결제 링크 ─────────────────────────────────────────
+// 관리자가 만든 PDF 를 고객에게 링크로 보내, 고객이 배송지 입력·결제·주문을 한다.
+// 결제 전에는 스위트북에 아무것도 보내지 않는다(api/print/paylink.py 머리말).
+
+export interface PayLinkPerson {
+  username: string;
+  name: string;
+  includeSecret: boolean;
+  volumes: { volume: number; from: string; to: string; pages: number; blanks: number; held: HeldPdf }[];
+}
+
+export interface CreatedPayLink {
+  token: string;
+  orderRef: string;
+  env: 'sandbox' | 'live';
+  totalAmount: number;
+  expiresAt: number;      // epoch 초
+  people: string[];
+  books: number;
+}
+
+export function createPayLink(adminTicket: string, people: PayLinkPerson[]) {
+  return post<CreatedPayLink>('paylink', { action: 'create', adminTicket, people });
+}
+
+export interface PayLinkView {
+  orderRef: string;
+  people: {
+    name: string;
+    includeSecret: boolean;
+    volumes: { volume: number; from: string; to: string; pages: number; blanks: number; price: number | null }[];
+  }[];
+  productAmount: number;
+  shippingFee: number;
+  totalAmount: number;
+  expiresAt: number;
+  createdAt: number;
+  env: 'sandbox' | 'live';
+  paymentEnabled: boolean;
+  paid: boolean;
+  orderStatus?: string;
+}
+
+export function viewPayLink(t: string) {
+  return post<PayLinkView>('paylink', { action: 'view', t });
+}
+
+export interface PayLinkOrderResult {
+  ok: true;
+  orderRef: string;
+  saved: boolean;
+  paid: boolean;
+  /** 결제는 됐고 제작 주문은 대기 중(충전금 부족 등). 고객 화면에는 드러내지 않는다. */
+  queued?: boolean;
+  people: PayLinkView['people'];
+  totalAmount: number;
+  receiptUrl: string | null;
+}
+
+export function placePayLink(params: {
+  t: string; shipping: ShippingInput;
+  paymentKey?: string; orderId?: string; amount?: number;
+}) {
+  return post<PayLinkOrderResult>('paylink', { action: 'place', ...params });
+}
+
+/** 고객에게 보낼 주소 */
+export function payLinkUrl(token: string, origin = window.location.origin) {
+  return `${origin}/shop/print/pay?t=${encodeURIComponent(token)}`;
+}
+
+// ── 결제 완료 · 제작 대기 (관리자) ─────────────────────
+// 고객 결제는 끝났는데 스위트북 주문이 아직 안 들어간 주문. 충전 후 '제작 넣기'.
+
+export interface HeldOrder {
+  orderRef: string;
+  status: 'AWAITING_CREDIT' | 'ORDER_FAILED' | string;
+  names: string;
+  recipientName: string;
+  books: number;
+  totalAmount: number;
+  creditNeeded: number | null;
+  paidAt: string | null;
+}
+
+export function listHeldOrders(adminTicket: string) {
+  return post<{ env: 'sandbox' | 'live'; creditBalance: number | null; orders: HeldOrder[] }>(
+    'paylink', { action: 'held', adminTicket },
+  );
+}
+
+export function submitHeldOrder(adminTicket: string, orderRef: string) {
+  return post<{ ok: true; orderRef: string; saved: boolean }>('paylink', { action: 'submit', adminTicket, orderRef });
 }

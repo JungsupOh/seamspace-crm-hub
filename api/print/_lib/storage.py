@@ -73,3 +73,21 @@ def upload_pdf(path_in_bucket, data):
         raise RuntimeError(f"다운로드 링크 발급 실패 (HTTP {res.status_code}): {res.text[:200]}")
 
     return f"{base}/storage/v1{res.json()['signedURL']}"
+
+
+def download_pdf(path_in_bucket):
+    """
+    보관해 둔 PDF 를 내려받는다. 결제 링크로 결제가 들어오면 이걸 스위트북에 올린다.
+
+    버킷 객체에는 만료가 없다 — signed URL 만 30분이고 파일은 남는다.
+    """
+    path_in_bucket = safe_key(path_in_bucket)
+    base, key = _config()
+    res = requests.get(
+        f"{base}/storage/v1/object/{BUCKET}/{path_in_bucket}",
+        headers={"Authorization": f"Bearer {key}", "apikey": key},
+        timeout=120,
+    )
+    if res.status_code != 200:
+        raise RuntimeError(f"보관된 PDF 를 찾지 못했습니다 (HTTP {res.status_code}): {path_in_bucket}")
+    return res.content

@@ -1,0 +1,163 @@
+"""
+결제 링크 — 관리자가 만든 책을 고객이 배송지 입력·결제·주문까지 하게 보낸다.
+
+네트워크를 타지 않는 계산만 여기 둔다(시험할 수 있게). 엔드포인트는 api/print/paylink.py.
+
+**가격은 서버가 다시 매긴다.** 화면이 보낸 금액을 받지 않고, 권마다 페이지 수로
+pricing.price_for 를 다시 부른다. 견적과 같은 함수라 화면 금액과 어긋나지 않고,
+화면 값이 틀려도(옛 바구니·조작) 링크에는 올바른 금액이 서명된다.
+"""
+
+from . import pricing
+
+VENDOR = "sweetbook"
+MAX_PEOPLE = 20
+
+
+class LinkError(Exception):
+    def __init__(self, message, status=400):
+        super().__init__(message)
+        self.status = status
+
+
+def _int(value, label):
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        raise LinkError(f"{label} 값이 올바르지 않습니다.")
+    return n
+
+
+def build(people_in):
+    """
+    화면이 보낸 묶음을 검증하고 링크에 서명할 값으로 줄인다.
+
+    people_in: [{username, name, includeSecret,
+                 volumes: [{volume, from, to, pages, blanks, held: {path, coverPath, pages, title, ref}}]}]
+    반환: (people, product, shipping, amount, volume_count)
+
+    held 는 generate(hold=True)가 돌려준 보관 PDF 정보다. 스위트북에는 아직 아무것도 없다.
+    """
+    if not isinstance(people_in, list) or not people_in:
+        raise LinkError("결제 링크에 담을 책이 없습니다.")
+    if len(people_in) > MAX_PEOPLE:
+        raise LinkError(f"한 링크에는 {MAX_PEOPLE}명까지 담을 수 있습니다.")
+
+    people = []
+    seen = set()
+    users = set()
+    product = 0
+    for person in people_in:
+        username = str((person or {}).get("username") or "").strip()
+        if not username:
+            raise LinkError("아이디가 빠진 항목이 있습니다.")
+        if username in users:
+            raise LinkError(f"{username} 이(가) 두 번 담겼습니다.")
+        users.add(username)
+        vols_in = person.get("volumes") or []
+        if not vols_in:
+            raise LinkError(f"{username} 의 책이 없습니다.")
+        vols = []
+        for idx, v in enumerate(vols_in):
+            held = (v or {}).get("held") or {}
+            path = str(held.get("path") or "").strip()
+            cover_path = str(held.get("coverPath") or "").strip()
+            ref = str(held.get("ref") or "").strip()
+            if not (path and cover_path and ref):
+                raise LinkError(f"{username} 의 책 중 PDF 가 보관되지 않은 권이 있습니다. PDF 를 다시 만들어 주세요.")
+            # 보관 경로는 generate 가 '{아이디}/...' 로 만든다. 다른 사람 파일을 끼워 넣지 못하게 맞춰 본다.
+            if not (path.startswith(f"{username}/") and cover_path.startswith(f"{username}/")):
+                raise LinkError(f"{username} 의 PDF 경로가 올바르지 않습니다.")
+            if path in seen:
+                raise LinkError("같은 책이 두 번 담겼습니다.")
+            seen.add(path)
+            pages = _int(v.get("pages"), "페이지")
+            if _int(held.get("pages") or pages, "페이지") != pages:
+                raise LinkError(f"{username} {idx + 1}권의 페이지 수가 보관된 PDF 와 다릅니다.")
+            # 분권의 2권째부터는 기본료가 낮다 — 견적(pricing._build)과 같은 규칙
+            price = pricing.price_for(pages, VENDOR, first=(idx == 0))
+            if price is None:
+                raise LinkError(f"{username} {idx + 1}권이 {pages}페이지라 제작할 수 없습니다.")
+            product += price
+            vols.append({
+                "no": _int(v.get("volume") or idx + 1, "권 번호"),
+                "f": str(v.get("from") or ""), "t": str(v.get("to") or ""),
+                "p": pages, "bl": max(0, _int(v.get("blanks") or 0, "빈 면")),
+                "pr": price, "ip": path, "cp": cover_path, "rf": ref[:100],
+                "ti": str(held.get("title") or username)[:120],
+            })
+        people.append({
+            "u": username,
+            "n": str(person.get("name") or username).strip()[:40],
+            "s": person.get("includeSecret", True) is not False,
+            "v": vols,
+        })
+
+    shipping = pricing.shipping_fee(VENDOR)
+    return people, product, shipping, product + shipping, len(seen)
+
+
+def held_volumes(link):
+    """결제 후 스위트북에 올릴 순서대로 보관 PDF 정보를 꺼낸다(bookbuild.publish_held 입력)."""
+    spec = pricing.VENDORS[VENDOR]["spec"]
+    return [
+        {"path": v["ip"], "coverPath": v["cp"], "pages": v["p"], "spec": spec,
+         "title": v.get("ti") or p.get("n") or "", "ref": v["rf"]}
+        for p in link["people"] for v in (p.get("v") or [])
+    ]
+
+
+def public_view(link):
+    """
+    고객 화면에 보낼 값. 아이디·책 번호·원가는 넣지 않는다 — 고객이 볼 값이 아니고,
+    링크가 다른 사람에게 넘어가도 일기 계정이 드러나지 않게.
+    """
+    return {
+        "orderRef": link["ref"],
+        "people": [
+            {
+                "name": p.get("n") or "",
+                "includeSecret": bool(p.get("s", True)),
+                "volumes": [
+                    {"volume": v.get("no"), "from": v.get("f"), "to": v.get("t"),
+                     "pages": v.get("p"), "blanks": v.get("bl", 0), "price": v.get("pr")}
+                    for v in (p.get("v") or [])
+                ],
+            }
+            for p in link["people"]
+        ],
+        "productAmount": link["productAmount"],
+        "shippingFee": link["shippingFee"],
+        "totalAmount": link["amount"],
+        "expiresAt": link["exp"],
+        "createdAt": link.get("createdAt") or 0,
+    }
+
+
+def order_context(link, book_uids):
+    """
+    print_orders 에 남길 맥락. book_uids 는 결제 후 만든 스위트북 책 번호(held_volumes 순서).
+    권마다 누구 책인지와 함께 보관 PDF 경로도 남긴다 — 나중에 무엇을 인쇄했는지 되짚을 수 있게.
+    """
+    people = link["people"]
+    flat = [(p, v) for p in people for v in (p.get("v") or [])]
+    uid_of = {id(v): book_uids[i] if i < len(book_uids) else None for i, (_, v) in enumerate(flat)}
+    return {
+        "username": ",".join(p.get("u", "") for p in people),
+        "name": "·".join(p.get("n", "") for p in people),
+        "vendor": VENDOR,
+        "includeSecret": all(p.get("s", True) for p in people),
+        "volumes": [
+            {"volume": v.get("no"), "from": v.get("f"), "to": v.get("t"), "pages": v.get("p"),
+             "price": v.get("pr"), "username": p.get("u"), "name": p.get("n"),
+             "includeSecret": p.get("s", True), "bookUid": uid_of[id(v)],
+             "pdfPath": v.get("ip"), "coverPath": v.get("cp")}
+            for p, v in flat
+        ],
+        "bookUids": list(book_uids),
+        "productAmount": link["productAmount"],
+        "shippingFee": link["shippingFee"],
+        "totalAmount": link["amount"],
+        "bundle": len(people) > 1,
+        "payLink": True,
+    }

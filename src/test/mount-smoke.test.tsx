@@ -338,17 +338,65 @@ import Print from '../pages/Print';
 
 fourStates('Print (묶음 바구니)', state => {
   localStorage.clear();
-  sessionStorage.setItem('print_session', JSON.stringify({ token: 't', username: 'admin', name: '관리자' }));
+  sessionStorage.setItem('print_session', JSON.stringify({ token: 't', username: 'admin', name: '관리자', adminTicket: 'x' }));
   if (state === 'empty') localStorage.setItem('print_bundle', '[]');
   else if (state === 'failed') localStorage.setItem('print_bundle', '{깨진 값');
   else if (state === 'ok') {
     localStorage.setItem('print_bundle', JSON.stringify([
       { username: 'a', name: '가', includeSecret: true, env: 'sandbox', productTotal: 29000, shippingFee: 3000,
         addedAt: '2026-12-07T00:00:00Z',
-        volumes: [{ volume: 1, from: '2026-03', to: '2026-12', pages: 120, blanks: 0, price: 29000, bookUid: 'b1' }] },
+        volumes: [{ volume: 1, from: '2026-03', to: '2026-12', pages: 120, blanks: 0, price: 29000,
+          held: { path: 'a/1_inner.pdf', coverPath: 'a/1_cover.pdf', pages: 120, spec: 'S', title: 't', ref: 'r' } }] },
       // 칸이 빠진 옛 모양 — 이름·배송비 없음
       { username: 'b', productTotal: 20000,
-        volumes: [{ volume: 1, from: '2026-01', to: '2026-02', pages: 50, blanks: 10, price: 20000, bookUid: 'b2' }] },
+        volumes: [{ volume: 1, from: '2026-01', to: '2026-02', pages: 50, blanks: 10, price: 20000,
+          held: { path: 'b/1_inner.pdf', coverPath: 'b/1_cover.pdf', pages: 50, spec: 'S', title: 't', ref: 'r2' } }] },
+    ]));
+    // 보낸 결제 링크 — 하나는 칸이 빠진 옛 모양
+    localStorage.setItem('print_paylinks', JSON.stringify([
+      { orderRef: 'MD1', url: 'https://x/shop/print/pay?t=a', token: 'a', names: ['가'], books: 1, amount: 25000,
+        env: 'sandbox', createdAt: '2026-12-07T00:00:00Z', expiresAt: 2000000000, status: 'paid' },
+      { orderRef: 'MD2', url: 'u', token: 't' },
     ]));
   }
 }, () => <Print />);
+
+// ───────────────────────── 결제 링크 (고객) ─────────────────────────
+// 서버 응답이 오기 전·빈 값·실패·정상(칸이 빠진 사람 포함) 모두 화면이 터지면 안 된다.
+import PrintPayLink, { PrintPayLinkComplete } from '../pages/PrintPayLink';
+
+function feedFetch(state: 'pending' | 'empty' | 'failed' | 'ok') {
+  const okBody = {
+    orderRef: 'MD261207-ABCD', productAmount: 51700, shippingFee: 3000, totalAmount: 54700,
+    expiresAt: 2000000000, createdAt: 1765000000, env: 'sandbox', paymentEnabled: false, paid: false,
+    people: [
+      { name: '이서연', includeSecret: true, volumes: [{ volume: 1, from: '2026-03', to: '2026-12', pages: 50, blanks: 30, price: 22000 }] },
+      { name: '박지후', includeSecret: true, volumes: [] },
+    ],
+  };
+  vi.stubGlobal('fetch', vi.fn(() => {
+    if (state === 'pending') return PENDING();
+    if (state === 'failed') return Promise.resolve({ ok: false, status: 410, json: async () => ({ error: '결제 링크가 만료되었습니다.' }) });
+    if (state === 'empty') return Promise.resolve({ ok: true, status: 200, json: async () => ({ people: [] }) });
+    return Promise.resolve({ ok: true, status: 200, json: async () => okBody });
+  }));
+}
+
+fourStates('PrintPayLink (고객 결제 링크)', state => {
+  sessionStorage.clear();
+  feedFetch(state);
+  // mount() 의 MemoryRouter 는 주소창 ?t= 를 못 읽는다 — 결제창에서 돌아올 때 쓰는
+  // '넘겨 둔 값' 으로 링크를 주어 실제 불러오기 경로를 탄다.
+  sessionStorage.setItem('print_paylink_pending', JSON.stringify({ t: 'abc.def', name: '', shipping: {
+    recipientName: '', recipientPhone: '', postalCode: '', address1: '' } }));
+}, () => <PrintPayLink />);
+
+fourStates('PrintPayLinkComplete (결제 후)', state => {
+  sessionStorage.clear();
+  feedFetch(state);
+  if (state !== 'empty') {
+    sessionStorage.setItem('print_paylink_pending', JSON.stringify({
+      t: 'abc.def', name: '이서연', shipping: { recipientName: '홍', recipientPhone: '010', postalCode: '1', address1: 'a' },
+    }));
+  }
+}, () => <PrintPayLinkComplete />);

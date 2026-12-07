@@ -47,6 +47,7 @@ import Print from "./pages/Print";
 import PrintStudent from "./pages/PrintStudent";
 import PrintStudentComplete from "./pages/PrintStudentComplete";
 import PrintStudentFail from "./pages/PrintStudentFail";
+import PrintPayLink, { PrintPayLinkComplete } from "./pages/PrintPayLink";
 import PrintTeacher from "./pages/PrintTeacher";
 // 럭키세븐 이벤트 종료 (HARD-A H-1) — 공개 폼·결제·조회 화면을 안내 페이지로 교체했다.
 // 원래 페이지 파일은 지우지 않고 라우트에서만 분리했다(되돌리려면 아래 Route 를 원복).
@@ -194,6 +195,9 @@ function AppRoutes() {
       <Route path="/shop/print/student" element={<PrintStudent />} />
       <Route path="/shop/print/student/complete" element={<PrintStudentComplete />} />
       <Route path="/shop/print/student/fail" element={<PrintStudentFail />} />
+      {/* 결제 링크 — 관리자가 /print 에서 만들어 고객에게 보낸다 */}
+      <Route path="/shop/print/pay" element={<PrintPayLink />} />
+      <Route path="/shop/print/pay/complete" element={<PrintPayLinkComplete />} />
       <Route path="/shop/print/teacher" element={<PrintTeacher />} />
       {/* 레거시 호환 — 과거 /order-test로 이메일 발송된 건 그대로 동작 */}
       <Route path="/order-test" element={<OrderTest />} />
