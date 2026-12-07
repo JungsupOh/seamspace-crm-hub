@@ -7,6 +7,7 @@ reportsD.py 는 하드코딩된 Bearer 토큰을 썼는데(이미 만료됐다),
 
 import os
 import re
+import sys
 import calendar
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -187,11 +188,15 @@ def _post_diary(token, payload):
             timeout=TIMEOUT,
         )
     except requests.RequestException as e:
+        _log(f"diary request error {_payload_label(payload)}: {e}")
         raise MDiaryError(f"일기 조회에 실패했습니다: {e}")
 
     if res.status_code == 401:
         raise MDiaryError("세션이 만료되었습니다. 다시 로그인해 주세요.", status=401)
     if res.status_code != 200:
+        # 일기 서버가 준 오류 본문을 로그에 남긴다. 화면에는 상태 코드만.
+        # (2026-12-07 wee2537 403편 조회가 2초 만에 502 로 끝났는데 원인이 로그에 없었다)
+        _log(f"diary HTTP {res.status_code} {_payload_label(payload)}: {res.text[:300]!r}")
         raise MDiaryError(f"일기 조회 실패 (HTTP {res.status_code})")
 
     data = res.json()
@@ -202,6 +207,16 @@ def _post_diary(token, payload):
     if isinstance(data, list) and data and isinstance(data[0], dict) and "diary_list" in data[0]:
         return data[0]["diary_list"]
     return data if isinstance(data, list) else []
+
+
+def _log(msg):
+    # Vercel 함수 로그에 남는다. 일기 본문·토큰은 넣지 않는다.
+    print(f"[mdiary] {msg}", file=sys.stderr, flush=True)
+
+
+def _payload_label(payload):
+    keys = ("username", "year", "month", "from_date", "to_date")
+    return " ".join(f"{k}={payload[k]}" for k in keys if k in payload)
 
 
 def _entry_date(entry):
@@ -269,14 +284,23 @@ def fetch_all(token, username, start_year=None, end_year=None):
     if total == 0:
         return []
 
-    entries = _post_diary(
-        token,
-        {
-            "username": username,
-            "from_date": f"{start_year}-01-01T00:00:00.000Z",
-            "to_date": f"{end_year}-12-31T23:59:59.000Z",
-        },
-    )
+    # 범위 조회가 **실패하면** 월별 조회로 넘어간다. 일기가 많은 계정(403편)에서
+    # 일기 서버가 한 번에 다 주지 못하고 오류를 내는 경우가 있었다(2026-12-07).
+    # 세션 만료(401)는 월별로 바꿔도 똑같이 실패하므로 그대로 올린다.
+    try:
+        entries = _post_diary(
+            token,
+            {
+                "username": username,
+                "from_date": f"{start_year}-01-01T00:00:00.000Z",
+                "to_date": f"{end_year}-12-31T23:59:59.000Z",
+            },
+        )
+    except MDiaryError as e:
+        if e.status == 401:
+            raise
+        _log(f"range fetch failed for {username} ({e}); falling back to monthly")
+        entries = []
     if _spans_multiple_months(entries):
         return _dedupe(entries)
 
@@ -298,13 +322,19 @@ def fetch_all(token, username, start_year=None, end_year=None):
     # 8 이면 94개월이 12번에 끝난다.
     with ThreadPoolExecutor(max_workers=MONTH_FETCH_WORKERS) as pool:
         futures = [
-            pool.submit(_post_diary, token, {"username": username, "year": y, "month": m})
+            ((y, m), pool.submit(_post_diary, token, {"username": username, "year": y, "month": m}))
             for y, m in months
         ]
-        for f in futures:
+        for (y, m), f in futures:
             # 한 달이라도 실패하면 올린다. 조용히 건너뛰면 편수가 모자란 채로
             # 견적이 나가고, 실제 인쇄물과 페이지 수가 어긋난다.
-            got = f.result()
+            # 어느 달인지 알려 줘야 일기 서버 쪽에서 찾아볼 수 있다.
+            try:
+                got = f.result()
+            except MDiaryError as e:
+                if e.status == 401:
+                    raise
+                raise MDiaryError(f"{y}년 {m}월 일기 조회 실패: {e}", status=e.status)
             if got:
                 collected.extend(got)
     return _dedupe(collected)   # 순서가 섞여도 여기서 날짜 오름차순으로 정렬된다

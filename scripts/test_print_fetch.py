@@ -120,6 +120,45 @@ try:
 except mdiary.MDiaryError:
     check("실패를 올린다", True)
 
+# 실패 메시지에 어느 달인지 들어간다
+try:
+    mdiary.fetch_all("t", "u")
+except mdiary.MDiaryError as e:
+    check("실패 메시지에 연·월", "7월" in str(e), str(e))
+
+
+# ── 4. 범위 조회가 오류면 월별 조회로 넘어간다 (2026-12-07 wee2537, 403편) ──
+# 일기가 많은 계정에서 일기 서버가 한 번에 다 못 주고 오류를 냈다.
+mdiary.diary_count = lambda t, u: 3
+def range_fails(token, payload):
+    if "from_date" in payload:
+        raise mdiary.MDiaryError("일기 조회 실패 (HTTP 500)")
+    if (payload["year"], payload["month"]) == (2025, 3):
+        return [entry(1, "2025-03"), entry(2, "2025-03")]
+    if (payload["year"], payload["month"]) == (2025, 4):
+        return [entry(3, "2025-04")]
+    return []
+mdiary._post_diary = range_fails
+try:
+    got = mdiary.fetch_all("t", "u")
+    check("범위 조회 오류 → 월별로 다 받음", len(got) == 3, f"{len(got)}편")
+except mdiary.MDiaryError as e:
+    check("범위 조회 오류 → 월별로 다 받음", False, f"오류로 끝남: {e}")
+
+
+# ── 5. 세션 만료(401)는 월별로 넘어가지 않고 바로 올린다 ──
+calls = []
+def range_401(token, payload):
+    calls.append(payload)
+    raise mdiary.MDiaryError("세션이 만료되었습니다.", status=401)
+mdiary._post_diary = range_401
+try:
+    mdiary.fetch_all("t", "u")
+    check("401 은 그대로 올린다", False, "통과해 버렸다")
+except mdiary.MDiaryError as e:
+    check("401 은 그대로 올린다", e.status == 401 and len(calls) == 1, f"{len(calls)}회 호출")
+mdiary.diary_count = lambda t, u: None
+
 print()
 if FAILS:
     print(f"✗ {len(FAILS)}건 실패: {', '.join(FAILS)}")
