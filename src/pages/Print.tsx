@@ -8,7 +8,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowLeft, BookOpen, CalendarClock, CalendarDays, CheckCircle2, Download, FileText, Loader2, LogOut, Scissors, Search, TriangleAlert } from 'lucide-react';
+import { ArrowLeft, BookOpen, CalendarClock, CalendarDays, CheckCircle2, Download, FileText, Loader2, LogOut, Package, PackagePlus, Scissors, Search, Trash2, TriangleAlert } from 'lucide-react';
 import { toast } from 'sonner';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { formatPhone } from '@/lib/utils';
@@ -24,13 +24,17 @@ import {
   fetchStats, formatWon, formatYm, generateVolume, loadSession, login,
   requote, saveSession, SPLIT_MODE_LABEL,
   type DiaryStats, type GeneratedFile, type PrintSession, type Quote,
-  estimateOrder, placeOrder, vendorPriceSummary,
+  estimateOrder, placeOrder,
   type SplitMode,
   type Vendor,
   type ShippingInput,
   type SweetbookEstimate,
   type PlacedOrder,
 } from '@/lib/print';
+import {
+  addToBundle, bundleBookUids, bundleOrderContext, bundleTotals, dropOrderedBooks,
+  loadBundle, makeBundleItem, removeFromBundle, saveBundle, type BundleItem,
+} from '@/lib/printBundle';
 
 export default function Print() {
   const [session, setSession] = useState<PrintSession | null>(() => loadSession());
@@ -50,8 +54,11 @@ export default function Print() {
   const [splits, setSplits] = useState<string[]>([]);
   // 자동 분권 방식 — 최저가(기본) / 균등. 분책 경계를 직접 지정하면 무시된다.
   const [splitMode, setSplitMode] = useState<SplitMode>('cheapest');
-  // 제작 업체. 페이지 규칙과 단가가 다르므로 바꾸면 견적을 다시 계산한다.
-  const [vendor, setVendor] = useState<Vendor>('ddukddak');
+  // 제작 업체는 스위트북 하나다(2026-12 뚝딱샵 중단). 서버 계산 코드는 업체를 받으므로
+  // 값은 그대로 넘긴다.
+  const vendor: Vendor = 'sweetbook';
+  // 일기가 최소 분량(50페이지)에 모자랄 때 뒤를 백지로 채워 만들지. 사용자가 고른다.
+  const [allowPadding, setAllowPadding] = useState(false);
   // 비밀글 포함 여부. 기본 포함 — 본인 일기를 본인 책으로 만드는 것이므로.
   const [includeSecret, setIncludeSecret] = useState(true);
   // 로그인 계정 본인의 일기인지. 남의 일기면 비밀글 기본값과 안내 문구가 달라진다.
@@ -77,9 +84,24 @@ export default function Print() {
   const [confirming, setConfirming] = useState(false);
   const addressDetailRef = useRef<HTMLInputElement>(null);
 
+  // 묶음 주문 — 여러 사용자의 책을 배송지 하나로 한 번에 주문한다.
+  const [bundle, setBundle] = useState<BundleItem[]>(() => loadBundle());
+  // 배송지 입력·최종 확인이 지금 화면의 한 사람 주문인지, 묶음 주문인지
+  const [orderTarget, setOrderTarget] = useState<'single' | 'bundle'>('single');
+  const bundleSum = useMemo(() => bundleTotals(bundle), [bundle]);
+  // 배송지·최종 확인 화면에 보일 판매가 — 묶음이면 사람별 상품 금액 합 + 배송비 한 번
+  const orderAmount = orderTarget === 'bundle' ? bundleSum.grandTotal : (quote?.grandTotal ?? 0);
+
+  function updateBundle(next: BundleItem[]) {
+    setBundle(next);
+    saveBundle(next);
+  }
+
   // 스위트북 책이 다 올라간 상태여야 주문할 수 있다
   const bookUids = files.map(f => f.book?.bookUid).filter(Boolean) as string[];
-  const canOrder = vendor === 'sweetbook' && files.length > 0 && bookUids.length === files.length;
+  const canOrder = files.length > 0 && bookUids.length === files.length;
+  // 지금 화면의 책이 이미 바구니에 들어 있는지 (같은 책을 두 번 담지 않게)
+  const inBundle = bookUids.length > 0 && bundle.some(i => i.volumes.some(v => bookUids.includes(v.bookUid)));
 
   const monthsInRange = useMemo(() => {
     if (!stats || !range) return [];
@@ -126,6 +148,12 @@ export default function Print() {
     setFiles([]);
     setProgress('');
     setShowSplitEditor(false);
+    setAllowPadding(false);
+    // 묶음 주문의 배송지 입력 중이면 그대로 둔다 — 바구니는 조회 결과와 무관하다.
+    if (orderTarget === 'single') {
+      setShowShipping(false);
+      setEstimate(null);
+    }
   }
 
   async function handleSearch() {
@@ -161,7 +189,7 @@ export default function Print() {
   /** 구간·분책 경계·분권 방식이 바뀌면 견적만 다시 계산한다(일기 재조회 없음). */
   async function refreshQuote(
     next: { from: string; to: string }, nextSplits: string[], mode: SplitMode = splitMode,
-    withSecret: boolean = includeSecret, nextVendor: Vendor = vendor,
+    withSecret: boolean = includeSecret, pad: boolean = allowPadding,
   ) {
     if (!stats) return;
     setQuoting(true);
@@ -172,7 +200,7 @@ export default function Print() {
       // 서버가 두 집계를 다 내려주므로 일기를 다시 조회하지 않는다.
       const monthly = withSecret ? stats.monthly : (stats.monthlyPublic ?? stats.monthly);
       const q = await requote(
-        monthly, next.from, next.to, inRange.length ? inRange : undefined, mode, nextVendor,
+        monthly, next.from, next.to, inRange.length ? inRange : undefined, mode, vendor, pad,
       );
       setQuote(q);
     } catch (e) {
@@ -207,12 +235,10 @@ export default function Print() {
     if (range) void refreshQuote(range, [], mode);
   }
 
-  function changeVendor(next: Vendor) {
-    if (next === vendor) return;
-    setVendor(next);
-    // 업체마다 페이지 상한이 달라 분책 경계가 그대로면 범위를 벗어날 수 있다.
-    setSplits([]);
-    if (range) void refreshQuote(range, [], splitMode, includeSecret, next);
+  function changeAllowPadding(next: boolean) {
+    if (next === allowPadding) return;
+    setAllowPadding(next);
+    if (range) void refreshQuote(range, splits, splitMode, includeSecret, next);
   }
 
   function changeIncludeSecret(next: boolean) {
@@ -270,11 +296,13 @@ export default function Print() {
   };
 
   /** 결제창을 띄우기 전에 원가(충전금 차감 예정액)를 확인한다. */
-  async function openShipping() {
-    if (!canOrder) return;
+  async function openShipping(target: 'single' | 'bundle') {
+    const uids = target === 'bundle' ? bundleBookUids(bundle) : bookUids;
+    if (target === 'single' ? !canOrder : uids.length === 0) return;
+    setOrderTarget(target);
     setOrdering(true);
     try {
-      const est = await estimateOrder(bookUids);
+      const est = await estimateOrder(uids);
       setEstimate(est);
       if (!est.creditSufficient) {
         toast.error('스위트북 충전금이 부족합니다. 충전 후 다시 시도해 주세요.');
@@ -290,11 +318,13 @@ export default function Print() {
   /** 최종 확인 후 제작 주문을 넣는다. 결제는 현재 받지 않는다. */
   async function placeFinalOrder() {
     setOrdering(true);
+    const isBundle = orderTarget === 'bundle';
+    const uids = isBundle ? bundleBookUids(bundle) : bookUids;
     try {
       const res = await placeOrder({
-        bookUids, shipping,
+        bookUids: uids, shipping,
         // 웹훅이 orderUid 로 들어왔을 때 수신자를 찾으려면 이 맥락이 저장돼 있어야 한다
-        context: {
+        context: isBundle ? bundleOrderContext(bundle) : {
           username: stats?.username ?? target.trim(),
           name: stats?.name || undefined,
           vendor,
@@ -310,11 +340,39 @@ export default function Print() {
       setPlaced(res);
       setConfirming(false);
       setShowShipping(false);
+      // 주문이 들어간 책은 바구니에서 뺀다 — 한 사람 주문으로 넣은 책이 바구니에도
+      // 남아 있으면 묶음 주문 때 같은 책이 또 주문된다.
+      updateBundle(dropOrderedBooks(bundle, uids));
     } catch (e) {
       toast.error(e instanceof Error ? e.message : '주문에 실패했습니다.', { duration: 20000 });
     } finally {
       setOrdering(false);
     }
+  }
+
+  /** 방금 만든 책을 묶음 바구니에 담고, 다음 사용자를 조회할 수 있게 화면을 비운다. */
+  function addCurrentToBundle() {
+    if (!stats || !quote) return;
+    const item = makeBundleItem({
+      username: stats.username, name: stats.name, includeSecret, quote, files,
+    });
+    if (!item) {
+      toast.error('스위트북에 올라가지 않은 권이 있어 담을 수 없습니다. PDF 를 다시 만들어 주세요.');
+      return;
+    }
+    const res = addToBundle(bundle, item);
+    if ('error' in res) {
+      toast.error(res.error);
+      return;
+    }
+    updateBundle(res.items);
+    toast.success(
+      res.replaced
+        ? `${item.name}님 책을 새로 만든 책으로 바꿔 담았습니다.`
+        : `${item.name}님 책 ${item.volumes.length}권을 묶음에 담았습니다. 다음 사용자를 조회하세요.`,
+    );
+    resetQuery();
+    setTarget('');
   }
 
   function downloadUrl(file: GeneratedFile) {
@@ -329,6 +387,88 @@ export default function Print() {
     document.body.appendChild(a);
     a.click();
     a.remove();
+  }
+
+  /** 배송지 입력 — 한 사람 주문과 묶음 주문이 같이 쓴다. */
+  function renderShippingForm() {
+    return (
+      <div className="rounded-xl border border-border p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <p className="font-medium text-sm">배송지</p>
+          {estimate && (
+            <span className={`text-[11px] rounded px-1.5 py-0.5 ${
+              estimate.env === 'live'
+                ? 'bg-rose-50 text-rose-700' : 'bg-amber-50 text-amber-700'}`}>
+              {estimate.env === 'live' ? '운영 · 실제 제작·결제' : '테스트(Sandbox) · 결제 없음'}
+            </span>
+          )}
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <Input placeholder="받는 분 *" value={shipping.recipientName}
+            onChange={e => setShipping(p => ({ ...p, recipientName: e.target.value }))} />
+          <Input placeholder="연락처 *" inputMode="numeric"
+            value={shipping.recipientPhone}
+            onChange={e => setShipping(p => ({ ...p, recipientPhone: formatPhone(e.target.value) }))} />
+        </div>
+        <div className="flex gap-2">
+          <Input placeholder="우편번호 *" value={shipping.postalCode} readOnly
+            onClick={openPostcode} className="w-32 cursor-pointer bg-muted/40" />
+          <Button type="button" variant="outline" onClick={openPostcode}>
+            <Search className="h-4 w-4 mr-1.5" />우편번호 찾기
+          </Button>
+        </div>
+        <Input placeholder="주소 * (우편번호 찾기로 입력)" value={shipping.address1} readOnly
+          onClick={openPostcode} className="cursor-pointer bg-muted/40" />
+        <Input ref={addressDetailRef} placeholder="상세주소 (동·호수)" value={shipping.address2 ?? ''}
+          onChange={e => setShipping(p => ({ ...p, address2: e.target.value }))} />
+        <Input placeholder="배송 메모 (선택)" value={shipping.memo ?? ''}
+          onChange={e => setShipping(p => ({ ...p, memo: e.target.value }))} />
+
+        {estimate?.env === 'live' && (
+          <p className="rounded-lg bg-rose-50 border border-rose-200 p-2.5 text-xs text-rose-800">
+            운영 환경입니다. 결제가 <b>실제로 승인</b>되고 책이 <b>인쇄·배송</b>됩니다.
+          </p>
+        )}
+        {estimate && (
+          <div className="rounded-lg bg-muted/50 p-3 text-xs space-y-1">
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">결제 금액 (판매가)</span>
+              <span className="tabular font-medium">{formatWon(orderAmount)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-muted-foreground">제작 원가 (충전금 차감)</span>
+              <span className="tabular">{formatWon(estimate.paidCreditAmount)}</span>
+            </div>
+            <div className="flex justify-between border-t pt-1 mt-1">
+              <span className="text-muted-foreground">충전금 잔액</span>
+              <span className={`tabular ${estimate.creditSufficient ? '' : 'text-red-600 font-medium'}`}>
+                {formatWon(estimate.creditBalance)}
+                {!estimate.creditSufficient && ' (부족)'}
+              </span>
+            </div>
+          </div>
+        )}
+
+        <div className="flex gap-2">
+          <Button variant="outline" className="flex-1"
+            onClick={() => setShowShipping(false)} disabled={ordering}>취소</Button>
+          <Button className="flex-[2]"
+            onClick={() => {
+              const miss = (['recipientName', 'recipientPhone', 'postalCode', 'address1'] as const)
+                .filter(k => !shipping[k].trim());
+              if (miss.length) {
+                toast.error('받는 분, 연락처, 우편번호, 주소를 입력해 주세요.');
+                return;
+              }
+              setConfirming(true);
+            }}
+            disabled={ordering || !estimate?.creditSufficient}>
+            최종 확인
+          </Button>
+        </div>
+      </div>
+    );
   }
 
   return (
@@ -414,6 +554,86 @@ export default function Print() {
                 </p>
               )}
             </div>
+
+            {/* ── 묶음 주문 바구니 ── 여러 사용자의 책을 배송지 하나로 한 번에 주문한다.
+                사용자를 바꿔 조회해도 남아 있어야 하므로 조회 결과와 따로 둔다. */}
+            {bundle.length > 0 && (
+              <div className="bg-white rounded-2xl border-2 border-primary/30 p-5 space-y-4">
+                <div className="flex items-baseline justify-between">
+                  <p className="text-sm font-medium flex items-center gap-1.5">
+                    <Package className="h-4 w-4 text-primary" />
+                    묶음 주문 · {bundleSum.people}명 · {bundleSum.books}권
+                  </p>
+                  <p className="text-[11px] text-muted-foreground">배송지 하나로 함께 보냅니다</p>
+                </div>
+
+                <div className="rounded-xl border border-border divide-y">
+                  {bundle.map(item => (
+                    <div key={item.username} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
+                      <div className="min-w-0">
+                        <p className="font-medium truncate">
+                          {item.name}
+                          {item.name !== item.username && (
+                            <span className="text-xs text-muted-foreground font-normal ml-1.5">({item.username})</span>
+                          )}
+                        </p>
+                        <p className="text-xs text-muted-foreground tabular">
+                          {item.volumes.length}권 · {item.volumes.map(v => `${v.pages}p`).join(' / ')}
+                          {item.volumes.some(v => v.blanks > 0) && (
+                            <span className="text-amber-600"> · 빈 종이 포함</span>
+                          )}
+                          {!item.includeSecret && ' · 비밀글 제외'}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-3 shrink-0">
+                        <span className="tabular font-medium">{formatWon(item.productTotal)}</span>
+                        <button type="button" title="묶음에서 빼기"
+                          disabled={ordering || (showShipping && orderTarget === 'bundle')}
+                          onClick={() => updateBundle(removeFromBundle(bundle, item.username))}
+                          className="text-muted-foreground hover:text-red-600 disabled:opacity-40">
+                          <Trash2 className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="space-y-1 text-sm">
+                  <div className="flex justify-between text-muted-foreground">
+                    <span>상품 금액 ({bundleSum.books}권 · {bundleSum.pages}페이지)</span>
+                    <span className="tabular">{formatWon(bundleSum.productTotal)}</span>
+                  </div>
+                  <div className="flex justify-between text-muted-foreground">
+                    <span>
+                      배송비 (한 번)
+                      {bundleSum.shippingSaved > 0 && (
+                        <span className="text-teal-700 ml-1.5 text-xs">
+                          따로 주문할 때보다 {formatWon(bundleSum.shippingSaved)} 적음
+                        </span>
+                      )}
+                    </span>
+                    <span className="tabular">{formatWon(bundleSum.shippingFee)}</span>
+                  </div>
+                  <div className="flex justify-between font-bold text-base pt-1 border-t">
+                    <span>합계</span>
+                    <span className="tabular">{formatWon(bundleSum.grandTotal)}</span>
+                  </div>
+                </div>
+
+                {!placed && showShipping && orderTarget === 'bundle' ? renderShippingForm() : (
+                  <Button className="w-full h-12" onClick={() => void openShipping('bundle')}
+                    disabled={ordering || (showShipping && orderTarget === 'single')}>
+                    {ordering && orderTarget === 'bundle'
+                      ? <><Loader2 className="h-4 w-4 animate-spin mr-2" />금액 확인 중…</>
+                      : <>묶음 주문하기 · {formatWon(bundleSum.grandTotal)}</>}
+                  </Button>
+                )}
+                <p className="text-[11px] text-muted-foreground">
+                  담은 책은 스위트북에 이미 만들어져 있고, 묶음 목록은 이 브라우저에 저장됩니다.
+                  다른 사용자를 조회해 책을 만든 뒤 계속 담을 수 있습니다.
+                </p>
+              </div>
+            )}
 
             {/* ── 3단계: 현황 + 견적 ──────────────────────────────── */}
             {stats && (
@@ -520,34 +740,26 @@ export default function Print() {
                           </p>
                         ))}
 
-                        {/* 제작 업체 — 페이지 규칙과 단가가 다르다.
-                            바꾸면 분권·금액이 모두 다시 계산된다. */}
-                        {stats.vendors?.length > 1 && (
-                          <div>
-                            <p className="text-xs text-muted-foreground mb-1.5">제작 업체</p>
-                            <div className="grid grid-cols-2 gap-2">
-                              {stats.vendors.map(v => {
-                                const active = vendor === v.vendor;
-                                return (
-                                  <button key={v.vendor} type="button"
-                                    onClick={() => changeVendor(v.vendor)}
-                                    className={`relative rounded-xl border-2 p-3 text-left transition-all
-                                      ${active ? 'border-primary bg-primary/5 shadow-sm' : 'border-border hover:border-primary/40'}`}>
-                                    <p className="font-semibold text-sm">{v.label}</p>
-                                    <p className="text-[11px] text-muted-foreground mt-0.5">{v.trimLabel}</p>
-                                    <p className="text-[11px] text-muted-foreground tabular">
-                                      {v.pageMin}~{v.pageMax}p
-                                      {v.pageIncrement > 1 && ` · ${v.pageIncrement}의 배수`}
-                                    </p>
-                                    <p className="text-[11px] text-muted-foreground tabular">
-                                      {vendorPriceSummary(v)} · 배송 {formatWon(v.shippingFee)}
-                                    </p>
-                                    {active && <CheckCircle2 className="absolute top-3 right-3 h-4 w-4 text-primary" />}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
+                        {/* 일기가 최소 분량에 모자랄 때 — 채울지 말지는 사람이 정한다.
+                            말없이 채우면 절반이 백지인 책을 받고도 왜 그런지 모른다.
+                            채우기로 했다가 다시 끌 수 있게, 켜 둔 동안에도 보여 준다. */}
+                        {(quote.needsPadding || allowPadding) && (
+                          <label className="flex items-start gap-2.5 cursor-pointer rounded-xl border-2 border-amber-300 bg-amber-50/60 p-3">
+                            <input type="checkbox" checked={allowPadding}
+                              onChange={e => changeAllowPadding(e.target.checked)}
+                              className="mt-0.5 h-4 w-4 accent-primary" />
+                            <span className="text-sm">
+                              <span className="font-medium">
+                                {quote.padPages > 0
+                                  ? <>뒤에 빈 종이 {quote.padSheets}장({quote.padPages}페이지)을 넣어 만들기</>
+                                  : <>모자란 페이지를 빈 종이로 채워 만들기</>}
+                              </span>
+                              <span className="block text-[11px] text-muted-foreground mt-1">
+                                최소 {quote.vendor?.pageMin ?? 50}페이지부터 제작할 수 있어 모자란 만큼을 빈 종이로
+                                채웁니다. 빈 종이도 인쇄 비용에 포함됩니다.
+                              </span>
+                            </span>
+                          </label>
                         )}
 
                         {/* 비밀글 — 본인 일기를 본인 책으로 만드는 것이므로 기본은 포함.
@@ -705,7 +917,7 @@ export default function Print() {
                             {showSplitEditor && (
                               <div className="mt-3 rounded-xl border border-border p-3">
                                 <p className="text-xs text-muted-foreground mb-2">
-                                  각 달 뒤에서 권을 나눕니다. 한 권은 36~300페이지여야 합니다.
+                                  각 달 뒤에서 권을 나눕니다. 한 권은 {quote.vendor?.pageMin ?? 50}~{quote.vendor?.pageMax ?? 200}페이지여야 합니다.
                                 </p>
                                 <div className="flex flex-wrap gap-1.5">
                                   {monthsInRange.slice(0, -1).map(m => (
@@ -788,95 +1000,25 @@ export default function Print() {
                           다운로드 링크는 30분 뒤 만료됩니다. 만료되면 다시 만들어 주세요.
                         </p>
 
-                        {/* 주문 — 스위트북 모드에서만. PDF 를 만들 때 책이 이미
-                            FINALIZED 로 올라가 있어 여기서는 결제와 주문만 남는다. */}
-                        {canOrder && !placed && !showShipping && (
-                          <Button className="w-full h-12" onClick={openShipping} disabled={ordering}>
-                            {ordering
-                              ? <><Loader2 className="h-4 w-4 animate-spin mr-2" />금액 확인 중…</>
-                              : <>주문하기 · {formatWon(quote?.grandTotal ?? 0)}</>}
-                          </Button>
-                        )}
-
-                        {canOrder && !placed && showShipping && (
-                          <div className="rounded-xl border border-border p-4 space-y-3">
-                            <div className="flex items-center justify-between">
-                              <p className="font-medium text-sm">배송지</p>
-                              {estimate && (
-                                <span className={`text-[11px] rounded px-1.5 py-0.5 ${
-                                  estimate.env === 'live'
-                                    ? 'bg-rose-50 text-rose-700' : 'bg-amber-50 text-amber-700'}`}>
-                                  {estimate.env === 'live' ? '운영 · 실제 제작·결제' : '테스트(Sandbox) · 결제 없음'}
-                                </span>
-                              )}
-                            </div>
-
-                            <div className="grid grid-cols-2 gap-2">
-                              <Input placeholder="받는 분 *" value={shipping.recipientName}
-                                onChange={e => setShipping(p => ({ ...p, recipientName: e.target.value }))} />
-                              <Input placeholder="연락처 *" inputMode="numeric"
-                                value={shipping.recipientPhone}
-                                onChange={e => setShipping(p => ({ ...p, recipientPhone: formatPhone(e.target.value) }))} />
-                            </div>
-                            <div className="flex gap-2">
-                              <Input placeholder="우편번호 *" value={shipping.postalCode} readOnly
-                                onClick={openPostcode} className="w-32 cursor-pointer bg-muted/40" />
-                              <Button type="button" variant="outline" onClick={openPostcode}>
-                                <Search className="h-4 w-4 mr-1.5" />우편번호 찾기
-                              </Button>
-                            </div>
-                            <Input placeholder="주소 * (우편번호 찾기로 입력)" value={shipping.address1} readOnly
-                              onClick={openPostcode} className="cursor-pointer bg-muted/40" />
-                            <Input ref={addressDetailRef} placeholder="상세주소 (동·호수)" value={shipping.address2 ?? ''}
-                              onChange={e => setShipping(p => ({ ...p, address2: e.target.value }))} />
-                            <Input placeholder="배송 메모 (선택)" value={shipping.memo ?? ''}
-                              onChange={e => setShipping(p => ({ ...p, memo: e.target.value }))} />
-
-                            {estimate?.env === 'live' && (
-                              <p className="rounded-lg bg-rose-50 border border-rose-200 p-2.5 text-xs text-rose-800">
-                                운영 환경입니다. 결제가 <b>실제로 승인</b>되고 책이 <b>인쇄·배송</b>됩니다.
-                              </p>
-                            )}
-                            {estimate && (
-                              <div className="rounded-lg bg-muted/50 p-3 text-xs space-y-1">
-                                <div className="flex justify-between">
-                                  <span className="text-muted-foreground">결제 금액 (판매가)</span>
-                                  <span className="tabular font-medium">{formatWon(quote?.grandTotal ?? 0)}</span>
-                                </div>
-                                <div className="flex justify-between">
-                                  <span className="text-muted-foreground">제작 원가 (충전금 차감)</span>
-                                  <span className="tabular">{formatWon(estimate.paidCreditAmount)}</span>
-                                </div>
-                                <div className="flex justify-between border-t pt-1 mt-1">
-                                  <span className="text-muted-foreground">충전금 잔액</span>
-                                  <span className={`tabular ${estimate.creditSufficient ? '' : 'text-red-600 font-medium'}`}>
-                                    {formatWon(estimate.creditBalance)}
-                                    {!estimate.creditSufficient && ' (부족)'}
-                                  </span>
-                                </div>
-                              </div>
-                            )}
-
-                            <div className="flex gap-2">
-                              <Button variant="outline" className="flex-1"
-                                onClick={() => setShowShipping(false)} disabled={ordering}>취소</Button>
-                              <Button className="flex-[2]"
-                                onClick={() => {
-                                  const miss = (['recipientName', 'recipientPhone', 'postalCode', 'address1'] as const)
-                                    .filter(k => !shipping[k].trim());
-                                  if (miss.length) {
-                                    toast.error('받는 분, 연락처, 우편번호, 주소를 입력해 주세요.');
-                                    return;
-                                  }
-                                  setConfirming(true);
-                                }}
-                                disabled={ordering || !estimate?.creditSufficient}>
-                                최종 확인
-                              </Button>
-                            </div>
+                        {/* 주문 — PDF 를 만들 때 스위트북 책이 이미 FINALIZED 로 올라가 있어
+                            여기서는 주문만 남는다. 바로 주문하거나, 묶음에 담아 다른 사람 책과
+                            배송지 하나로 한꺼번에 주문한다. */}
+                        {canOrder && !placed && !(showShipping && orderTarget === 'single') && (
+                          <div className="grid grid-cols-2 gap-2">
+                            <Button variant="outline" className="h-12" onClick={addCurrentToBundle}
+                              disabled={ordering || inBundle}>
+                              <PackagePlus className="h-4 w-4 mr-2" />
+                              {inBundle ? '묶음에 담김' : '묶음에 담기'}
+                            </Button>
+                            <Button className="h-12" onClick={() => void openShipping('single')} disabled={ordering}>
+                              {ordering && orderTarget === 'single'
+                                ? <><Loader2 className="h-4 w-4 animate-spin mr-2" />금액 확인 중…</>
+                                : <>바로 주문 · {formatWon(quote?.grandTotal ?? 0)}</>}
+                            </Button>
                           </div>
                         )}
 
+                        {canOrder && !placed && showShipping && orderTarget === 'single' && renderShippingForm()}
                       </div>
                     )}
                   </div>
@@ -906,21 +1048,53 @@ export default function Print() {
             )}
 
             <div>
-              <p className="text-xs text-muted-foreground mb-1.5">주문 내역</p>
-              <div className="rounded-lg border border-border divide-y">
-                {quote?.volumes.map(v => (
-                  <div key={v.volume} className="flex items-center justify-between px-3 py-2">
-                    <span>
-                      {quote.volumes.length > 1 && <b className="mr-1.5">{v.volume}권</b>}
-                      {formatYm(v.from)}{v.from !== v.to && ` ~ ${formatYm(v.to)}`}
-                    </span>
-                    <span className="text-muted-foreground tabular">{v.pages}p</span>
-                  </div>
-                ))}
-              </div>
-              <p className="text-xs text-muted-foreground mt-1.5">
-                {stats?.name}님 · 비밀글 {includeSecret ? '포함' : '제외'}
+              <p className="text-xs text-muted-foreground mb-1.5">
+                주문 내역{orderTarget === 'bundle' && ` · 묶음 ${bundleSum.people}명`}
               </p>
+              {orderTarget === 'bundle' ? (
+                <div className="rounded-lg border border-border divide-y">
+                  {bundle.map(item => (
+                    <div key={item.username} className="px-3 py-2">
+                      <p className="font-medium">
+                        {item.name}
+                        <span className="text-xs text-muted-foreground font-normal ml-1.5">
+                          비밀글 {item.includeSecret ? '포함' : '제외'}
+                        </span>
+                      </p>
+                      {item.volumes.map(v => (
+                        <div key={v.bookUid} className="flex items-center justify-between text-xs text-muted-foreground">
+                          <span>
+                            {item.volumes.length > 1 && <b className="mr-1.5">{v.volume}권</b>}
+                            {formatYm(v.from)}{v.from !== v.to && ` ~ ${formatYm(v.to)}`}
+                          </span>
+                          <span className="tabular">
+                            {v.pages}p{v.blanks > 0 && ` (빈 ${v.blanks})`}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <>
+                  <div className="rounded-lg border border-border divide-y">
+                    {quote?.volumes.map(v => (
+                      <div key={v.volume} className="flex items-center justify-between px-3 py-2">
+                        <span>
+                          {quote.volumes.length > 1 && <b className="mr-1.5">{v.volume}권</b>}
+                          {formatYm(v.from)}{v.from !== v.to && ` ~ ${formatYm(v.to)}`}
+                        </span>
+                        <span className="text-muted-foreground tabular">
+                          {v.pages}p{v.blanks > 0 && ` (빈 ${v.blanks})`}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                  <p className="text-xs text-muted-foreground mt-1.5">
+                    {stats?.name}님 · 비밀글 {includeSecret ? '포함' : '제외'}
+                  </p>
+                </>
+              )}
             </div>
 
             <div>
@@ -938,8 +1112,10 @@ export default function Print() {
 
             <div className="rounded-lg border border-border p-3 space-y-1">
               <div className="flex justify-between">
-                <span className="text-muted-foreground">판매가 ({quote?.volumes.length}권)</span>
-                <span className="tabular font-medium">{formatWon(quote?.grandTotal ?? 0)}</span>
+                <span className="text-muted-foreground">
+                  판매가 ({orderTarget === 'bundle' ? bundleSum.books : quote?.volumes.length}권)
+                </span>
+                <span className="tabular font-medium">{formatWon(orderAmount)}</span>
               </div>
               {estimate && (
                 <div className="flex justify-between text-xs">

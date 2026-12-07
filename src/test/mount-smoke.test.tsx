@@ -330,3 +330,25 @@ describe('Partners 페이지 (관리자)', () => {
     });
   }
 });
+
+// ───────────────────────── /print 묶음 주문 ─────────────────────────
+// 바구니는 localStorage 에서 읽어 첫 렌더부터 그린다. 저장값이 없거나·비었거나·깨졌거나
+// 옛 모양이어도 화면이 터지면 안 된다(관리자 로그인 상태로 확인).
+import Print from '../pages/Print';
+
+fourStates('Print (묶음 바구니)', state => {
+  localStorage.clear();
+  sessionStorage.setItem('print_session', JSON.stringify({ token: 't', username: 'admin', name: '관리자' }));
+  if (state === 'empty') localStorage.setItem('print_bundle', '[]');
+  else if (state === 'failed') localStorage.setItem('print_bundle', '{깨진 값');
+  else if (state === 'ok') {
+    localStorage.setItem('print_bundle', JSON.stringify([
+      { username: 'a', name: '가', includeSecret: true, env: 'sandbox', productTotal: 29000, shippingFee: 3000,
+        addedAt: '2026-12-07T00:00:00Z',
+        volumes: [{ volume: 1, from: '2026-03', to: '2026-12', pages: 120, blanks: 0, price: 29000, bookUid: 'b1' }] },
+      // 칸이 빠진 옛 모양 — 이름·배송비 없음
+      { username: 'b', productTotal: 20000,
+        volumes: [{ volume: 1, from: '2026-01', to: '2026-02', pages: 50, blanks: 10, price: 20000, bookUid: 'b2' }] },
+    ]));
+  }
+}, () => <Print />);

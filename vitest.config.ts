@@ -4,6 +4,10 @@ import path from "path";
 
 export default defineConfig({
   plugins: [react()],
+  // vite.config.ts 가 빌드 때 꽂는 화면 하단 빌드 정보. 시험에서도 있어야 화면이 마운트된다.
+  define: {
+    __BUILD_INFO__: JSON.stringify({ sha: "test", env: "test", at: "test" }),
+  },
   test: {
     environment: "jsdom",
     globals: true,

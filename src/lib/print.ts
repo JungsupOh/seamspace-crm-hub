@@ -277,10 +277,16 @@ export interface OrderContext {
   name?: string;
   vendor: Vendor;
   includeSecret: boolean;
-  volumes: { volume: number; from: string; to: string; pages: number; price: number | null }[];
+  volumes: {
+    volume: number; from: string; to: string; pages: number; price: number | null;
+    // 묶음 주문일 때 권마다 누구 책인지 (printBundle.ts)
+    username?: string; name?: string; includeSecret?: boolean; bookUid?: string;
+  }[];
   productAmount: number;
   shippingFee: number;
   totalAmount: number;
+  /** 여러 사용자의 책을 한 주문으로 넣은 경우 */
+  bundle?: boolean;
 }
 
 /** 결제 승인 → 제작 주문. 순서가 바뀌면 안 된다(order.py 주석 참고). */
