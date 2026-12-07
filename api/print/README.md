@@ -271,7 +271,8 @@ Book Print API 의 `PHOTOBOOK_A5_SC`(A5 소프트커버). 50~200p, **2의 배수
 - 행의 `volumes` 에 권마다 보관 PDF 정보(pdfPath·coverPath·title·ref)를 남겨 제작 요청이 행만 보고 책을 만든다.
 - 같은 주문번호가 토스 orderId·스위트북 Idempotency-Key·`print_orders.order_ref` 라 한 링크로 두 번
   결제·주문되지 않고, 상태 갱신은 '그 상태일 때만' 고친다.
-- 고객 화면에는 충전금·스위트북 상태가 나오지 않는다. 첫 알림톡은 [주문 넣기] 뒤(웹훅) 나간다.
+- 고객 화면에는 충전금·스위트북 상태가 나오지 않는다. 실결제가 끝나면 바로 결제완료 알림톡(UH_5411 상품결제완료,
+  /shop 과 같은 템플릿)을 받는 분 번호로 보내고(실패해도 결제는 성공), 제작접수(UM_4108)부터는 [주문 넣기] 뒤 웹훅이 보낸다.
 - 결제는 `SWEETBOOK_ENV=live` 일 때만 받는다. Sandbox 링크는 결제 없이 결제완료로 넘어가고,
   환경이 바뀌면 이전 링크는 쓸 수 없다(410).
 - 시험: `scripts/test_print_paylink.py`, `scripts/test_print_paylink_flow.py`

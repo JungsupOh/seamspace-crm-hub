@@ -43,6 +43,7 @@ def check(label, got, want):
 
 # ── 가짜 세상 ─────────────────────────────────────────
 DB = {}          # order_ref -> row
+ALIM = []        # 보낸 알림톡 본문
 LOG = []
 WORLD = {"env": "live", "files": True, "credit": True, "publish_ok": True}
 
@@ -77,6 +78,17 @@ def install():
     ordering.list_paylink_orders = lists
     ordering.new_order_ref = lambda: "MD261208-TEST"
     storage.exists = lambda p: WORLD["files"]
+    ALIM.clear()
+
+    class Res:
+        def __init__(self, ok): self.ok, self.status_code, self.text = ok, 200 if ok else 500, ""
+
+    def post(url, json=None, timeout=None):
+        ALIM.append(json)
+        if WORLD.get("alim_fail"):
+            raise RuntimeError("iptime 연결 실패")
+        return Res(True)
+    ordering.requests.post = post
     ordering.toss_confirm = lambda k, o, a: LOG.append(("confirm", o, a)) or {"approvedAt": "2026-12-08T10:00:00+09:00"}
 
     def publish(h):
@@ -125,8 +137,8 @@ SHIP = {"recipientName": "홍", "recipientPhone": "010-1111-2222", "postalCode":
 
 
 def fresh():
-    DB.clear(); LOG.clear()
-    WORLD.update(env="live", files=True, credit=True, publish_ok=True)
+    DB.clear(); LOG.clear(); ALIM.clear()
+    WORLD.update(env="live", files=True, credit=True, publish_ok=True, alim_fail=False)
     r = call("create", adminTicket=ADMIN, people=PEOPLE)
     return r["body"]
 
@@ -155,8 +167,13 @@ check("배송지 기록", DB["MD261208-TEST"]["recipient_name"], "홍")
 check("승인은 링크 주문번호·금액", [x for x in LOG if x[0] == "confirm"], [("confirm", "MD261208-TEST", amount)])
 check("스위트북 호출 없음", sweetbook_calls(), [])
 check("고객 화면: 결제됨", call("view", t=made["token"])["body"]["paid"], True)
+check("결제완료 알림톡 1건", len(ALIM), 1)
+check("알림톡: 템플릿·받는 분·연락처", (ALIM[0]["tpl_code"], ALIM[0]["name"], ALIM[0]["phone"]),
+      ("UH_5411", "홍", "010-1111-2222"))
+check("알림톡: 상품명", ALIM[0]["product_name"], "마음일기 일기책 (가님)")
 r = call("place", t=made["token"], shipping=SHIP, **PAY)
 check("두 번째 결제는 409", r["status"], 409)
+check("두 번째 결제엔 알림톡 없음", len(ALIM), 1)
 check("다시 승인하지 않는다", len([x for x in LOG if x[0] == "confirm"]), 1)
 
 print("\n결제 막는 경우")
@@ -212,11 +229,17 @@ WORLD["publish_ok"] = False
 check("502", call("prepare", adminTicket=ADMIN, orderRef="MD261208-TEST")["status"], 502)
 check("제작대기 그대로", DB["MD261208-TEST"]["status"], "AWAITING_PRODUCTION")
 
+print("\n알림톡 실패")
+made = fresh(); WORLD["alim_fail"] = True
+r = call("place", t=made["token"], shipping=SHIP, **PAY)
+check("알림톡이 실패해도 결제는 성공", (r["status"], DB["MD261208-TEST"]["status"]), (200, "AWAITING_PRODUCTION"))
+
 print("\n테스트(Sandbox)")
-DB.clear(); LOG.clear(); WORLD.update(env="sandbox", files=True)
+DB.clear(); LOG.clear(); ALIM.clear(); WORLD.update(env="sandbox", files=True, alim_fail=False)
 made = call("create", adminTicket=ADMIN, people=PEOPLE)["body"]
 check("결제 없이 결제완료", call("place", t=made["token"], shipping=SHIP)["status"], 200)
 check("승인 없음", [x for x in LOG if x[0] == "confirm"], [])
+check("Sandbox 는 알림톡 안 보냄", ALIM, [])
 WORLD["env"] = "live"
 check("Sandbox 링크를 운영에서 열면 410", call("view", t=made["token"])["status"], 410)
 

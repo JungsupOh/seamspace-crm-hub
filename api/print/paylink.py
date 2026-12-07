@@ -18,7 +18,8 @@ POST /api/print/paylink — 결제 링크와 그 뒤의 제작 단계
 고객 동작
   action=view   {t}                    고객 화면 내용 (+ paid)
   action=place  {t, shipping, paymentKey?, orderId?, amount?}
-                행이 결제요청 상태인지 → 보관 PDF 가 있는지 → 토스 승인 → 결제완료로 갱신.
+                행이 결제요청 상태인지 → 보관 PDF 가 있는지 → 토스 승인 → 결제완료로 갱신
+                → 결제완료 알림톡(UH_5411, 실패해도 결제는 성공).
                 **스위트북은 부르지 않는다.** 파일이 없거나 취소된 링크면 승인하지 않는다(돈 안 받음).
 
 관리자 동작 (adminTicket — 로그인 때 받은 서명 표)
@@ -330,6 +331,13 @@ class handler(BaseHTTPRequestHandler):
 
         print(f"[paylink] 결제완료 ref={ref} paid={bool(payment)} amount={link['amount']}", file=sys.stderr)
         view = paylink.public_view(link)
+        if payment is not None:
+            # 실제 결제가 됐을 때만 — 테스트(Sandbox) 주문엔 보내지 않는다.
+            ordering.send_paid_alimtalk(
+                shipping.get("recipientName"), shipping.get("recipientPhone"),
+                ordering.book_product_name([p["name"] for p in view["people"]],
+                                           sum(len(p.get("volumes") or []) for p in view["people"])),
+            )
         return send_json(self, {
             "ok": True, "orderRef": ref, "saved": True, "paid": payment is not None,
             "people": view["people"], "totalAmount": link["amount"],

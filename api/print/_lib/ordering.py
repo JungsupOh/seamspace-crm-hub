@@ -7,6 +7,7 @@
 """
 
 import json
+import sys
 import os
 import random
 import string
@@ -260,3 +261,35 @@ def list_paylink_orders(env, limit=50):
     waiting.sort(key=lambda r: r.get("ordered_at") or r.get("created_at") or "")   # 먼저 결제한 순
     done = [r for r in rows if r.get("vendor_order_uid")][:limit]
     return {"requested": requested, "waiting": waiting, "done": done}
+
+
+# ── 결제완료 알림톡 ─────────────────────────────────────
+# /shop 결제완료와 같은 승인 템플릿(UH_5411 상품결제완료 — 변수 name, product_name)을 쓴다.
+# 제작접수(UM_4108)는 직원이 [주문 넣기]를 하면 스위트북 웹훅이 따로 보낸다.
+ALIMTOK_SEND_URL = "http://tebahsoft.iptime.org:8310/main/alimtok_send/"
+PAID_TEMPLATE = "UH_5411"
+
+
+def book_product_name(names, books):
+    """알림톡 상품명 — 웹훅(sweetbook-webhook productName)과 같은 꼴."""
+    who = "·".join(n for n in names if n)
+    vols = f" 전{books}권" if books > 1 else ""
+    return f"마음일기 일기책{f' ({who}님)' if who else ''}{vols}"
+
+
+def send_paid_alimtalk(name, phone, product_name):
+    """
+    결제완료 알림톡. **실패해도 예외를 올리지 않는다** — 결제·기록은 이미 끝났고,
+    알림 실패로 고객 결제를 실패로 만들면 안 된다. 성공 여부만 돌려준다.
+    """
+    body = {"tpl_code": PAID_TEMPLATE, "name": (name or "").strip(),
+            "phone": (phone or "").strip(), "product_name": product_name}
+    if not body["name"] or not body["phone"]:
+        return False
+    try:
+        res = requests.post(ALIMTOK_SEND_URL, json=body, timeout=8)
+        print(f"[alimtalk] {PAID_TEMPLATE} 응답 {res.status_code}: {res.text[:200]}", file=sys.stderr)
+        return res.ok
+    except Exception as e:  # noqa: BLE001
+        print(f"[alimtalk] {PAID_TEMPLATE} 예외: {e}", file=sys.stderr)
+        return False
