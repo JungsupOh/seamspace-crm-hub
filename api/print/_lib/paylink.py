@@ -134,14 +134,17 @@ def public_view(link):
     }
 
 
-def order_context(link, book_uids):
+def order_context(link, book_uids=()):
     """
-    print_orders 에 남길 맥락. book_uids 는 결제 후 만든 스위트북 책 번호(held_volumes 순서).
-    권마다 누구 책인지와 함께 보관 PDF 경로도 남긴다 — 나중에 무엇을 인쇄했는지 되짚을 수 있게.
+    print_orders 에 남길 맥락(결제요청 때 만든다).
+
+    권마다 누구 책인지와 **보관 PDF 정보 전체**를 남긴다 — 직원이 [제작 요청]을 누르면 이 행만 보고
+    스위트북에 책을 만들고(held_from_row), [링크 다시 복사]도 이 행으로 링크를 다시 서명한다
+    (link_from_row). payLink 표시는 결제 링크 주문만 골라 읽는 데 쓴다.
     """
     people = link["people"]
     flat = [(p, v) for p in people for v in (p.get("v") or [])]
-    uid_of = {id(v): book_uids[i] if i < len(book_uids) else None for i, (_, v) in enumerate(flat)}
+    uids = list(book_uids)
     return {
         "username": ",".join(p.get("u", "") for p in people),
         "name": "·".join(p.get("n", "") for p in people),
@@ -149,15 +152,48 @@ def order_context(link, book_uids):
         "includeSecret": all(p.get("s", True) for p in people),
         "volumes": [
             {"volume": v.get("no"), "from": v.get("f"), "to": v.get("t"), "pages": v.get("p"),
-             "price": v.get("pr"), "username": p.get("u"), "name": p.get("n"),
-             "includeSecret": p.get("s", True), "bookUid": uid_of[id(v)],
-             "pdfPath": v.get("ip"), "coverPath": v.get("cp")}
-            for p, v in flat
+             "blanks": v.get("bl", 0), "price": v.get("pr"),
+             "username": p.get("u"), "name": p.get("n"), "includeSecret": p.get("s", True),
+             "bookUid": uids[i] if i < len(uids) else None,
+             "pdfPath": v.get("ip"), "coverPath": v.get("cp"), "title": v.get("ti"), "ref": v.get("rf"),
+             "payLink": True}
+            for i, (p, v) in enumerate(flat)
         ],
-        "bookUids": list(book_uids),
+        "bookUids": uids,
         "productAmount": link["productAmount"],
         "shippingFee": link["shippingFee"],
         "totalAmount": link["amount"],
-        "bundle": len(people) > 1,
-        "payLink": True,
     }
+
+
+def held_from_row(row):
+    """print_orders 행 → 스위트북에 올릴 보관 PDF 목록(bookbuild.publish_held 입력). 권 순서 유지."""
+    spec = pricing.VENDORS[VENDOR]["spec"]
+    out = []
+    for v in row.get("volumes") or []:
+        if not (v.get("pdfPath") and v.get("coverPath") and v.get("ref")):
+            raise LinkError(f"{v.get('name') or ''} {v.get('volume')}권의 보관 PDF 정보가 없습니다.", 409)
+        out.append({"path": v["pdfPath"], "coverPath": v["coverPath"], "pages": int(v.get("pages") or 0),
+                    "spec": spec, "title": v.get("title") or v.get("name") or "", "ref": v["ref"]})
+    if not out:
+        raise LinkError("주문에 책이 없습니다.", 409)
+    return out
+
+
+def link_from_row(row):
+    """
+    print_orders 행 → session.make_paylink 인자(people, product, shipping, amount).
+    금액은 행에 적힌 값(링크를 처음 만들 때 서버가 매긴 값) 그대로 — 다시 서명해도 금액이 바뀌지 않는다.
+    """
+    people, index = [], {}
+    for v in row.get("volumes") or []:
+        u = v.get("username") or ""
+        if u not in index:
+            index[u] = {"u": u, "n": v.get("name") or u, "s": v.get("includeSecret", True) is not False, "v": []}
+            people.append(index[u])
+        index[u]["v"].append({
+            "no": v.get("volume"), "f": v.get("from"), "t": v.get("to"), "p": v.get("pages"),
+            "bl": v.get("blanks", 0), "pr": v.get("price"),
+            "ip": v.get("pdfPath"), "cp": v.get("coverPath"), "ti": v.get("title"), "rf": v.get("ref"),
+        })
+    return people, int(row.get("product_amount") or 0), int(row.get("shipping_fee") or 0), int(row.get("total_amount") or 0)

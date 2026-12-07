@@ -132,6 +132,22 @@ check("권마다 보관 PDF 경로", ctx["volumes"][2]["pdfPath"], "b/202612072_
 check("bookUids", ctx["bookUids"], ["bk1", "bk2", "bk3"])
 check("금액", (ctx["productAmount"], ctx["shippingFee"], ctx["totalAmount"]), (product, ship, amount))
 
+print("\n행 → 제작 요청·링크 다시 서명 (왕복)")
+ctx0 = paylink.order_context(link)
+row = {"volumes": ctx0["volumes"], "product_amount": ctx0["productAmount"],
+       "shipping_fee": ctx0["shippingFee"], "total_amount": ctx0["totalAmount"]}
+check("결제요청 땐 책 번호 없음", ctx0["bookUids"], [])
+check("결제 링크 표시", all(v["payLink"] for v in ctx0["volumes"]), True)
+held_rows = paylink.held_from_row(row)
+check("보관 PDF 그대로", [(h["path"], h["ref"]) for h in held_rows],
+      [(h["path"], h["ref"]) for h in paylink.held_volumes(link)])
+p2, pr2, sh2, am2 = paylink.link_from_row(row)
+again = session.read_paylink(session.make_paylink("MD261207-ABCD", "sandbox", p2, pr2, sh2, am2))
+check("다시 서명한 링크 = 원래 링크(사람·권·금액)",
+      (again["people"], again["amount"]), (link["people"], link["amount"]))
+raises("보관 정보 없는 행은 제작 요청 불가",
+       lambda: paylink.held_from_row({"volumes": [{"volume": 1, "name": "x"}]}), paylink.LinkError, "보관 PDF")
+
 print("\n결제 후 책 올리기 (publish_held) — reportlab 필요")
 try:
     from _lib import bookbuild, sweetbook  # noqa: E402

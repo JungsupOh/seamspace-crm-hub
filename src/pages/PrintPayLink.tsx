@@ -105,10 +105,10 @@ function Done({ order, name }: { order: PayLinkOrderResult; name?: string }) {
   return (
     <div className="bg-white rounded-2xl border shadow-sm p-8 text-center space-y-5">
       <CheckCircle2 className="h-14 w-14 mx-auto text-teal-500" />
-      <h1 className="text-2xl font-bold">주문이 완료되었습니다</h1>
+      <h1 className="text-2xl font-bold">결제가 완료되었습니다</h1>
       <p className="text-sm text-muted-foreground">
-        {name && <b>{name}</b>}{name && '님의 '}일기책을 만들기 시작합니다.
-        <span className="block mt-1">진행 상황은 카카오 알림톡으로 알려 드립니다.</span>
+        {name && <b>{name}</b>}{name && '님의 '}일기책 주문이 접수되었습니다.
+        <span className="block mt-1">제작이 시작되면 카카오 알림톡으로 알려 드립니다.</span>
       </p>
       <div className="text-left space-y-2">
         <div className="flex justify-between text-sm px-1">
@@ -321,7 +321,7 @@ export default function PrintPayLink() {
           : view.paymentEnabled ? <>{formatWon(view.totalAmount)} 결제하기</> : <>테스트 주문하기</>}
       </Button>
       <p className="text-[11px] text-muted-foreground text-center">
-        결제가 끝나면 바로 제작이 시작되어 주문을 바꾸거나 취소하기 어렵습니다. 내용과 배송지를 확인해 주세요.
+        결제 후에는 제작 준비가 시작되어 주문을 바꾸거나 취소하기 어렵습니다. 내용과 배송지를 확인해 주세요.
       </p>
     </Shell>
   );

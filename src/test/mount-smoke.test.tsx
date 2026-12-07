@@ -335,6 +335,45 @@ describe('Partners 페이지 (관리자)', () => {
 // 바구니는 localStorage 에서 읽어 첫 렌더부터 그린다. 저장값이 없거나·비었거나·깨졌거나
 // 옛 모양이어도 화면이 터지면 안 된다(관리자 로그인 상태로 확인).
 import Print from '../pages/Print';
+import { PayStagesPanel } from '../components/print/PayStagesPanel';
+
+// 결제 링크 주문 세 단계(결제요청 / 결제완료(제작대기) / 제작요청완료) — 서버 목록.
+function feedStages(state: 'pending' | 'empty' | 'failed' | 'ok') {
+  const okBody = {
+    env: 'sandbox', creditBalance: 50000,
+    requested: [{ orderRef: 'MD1', status: 'PAYMENT_REQUESTED', names: '가', books: 1, totalAmount: 25300, createdAt: '2026-12-07T00:00:00Z' }],
+    waiting: [
+      { orderRef: 'MD2', status: 'AWAITING_PRODUCTION', names: '나', books: 1, totalAmount: 25300, recipientName: '홍', paidAt: '2026-12-08T00:00:00Z' },
+      { orderRef: 'MD3', status: 'BOOKS_READY', names: '다·라', books: 2, totalAmount: 54700,
+        creditNeeded: 36210, creditBalance: 1000, creditSufficient: false },
+      // 칸이 빠진 행
+      { orderRef: 'MD4' },
+    ],
+    done: [{ orderRef: 'MD5', status: 'SHIPPED', names: '마', books: 1, totalAmount: 25300, vendorCost: 15400, trackingNumber: '123' }],
+  };
+  vi.stubGlobal('fetch', vi.fn(() => {
+    if (state === 'pending') return PENDING();
+    if (state === 'failed') return Promise.resolve({ ok: false, status: 500, json: async () => ({ error: '처리 중 오류' }) });
+    if (state === 'empty') return Promise.resolve({ ok: true, status: 200, json: async () => ({}) });
+    return Promise.resolve({ ok: true, status: 200, json: async () => okBody });
+  }));
+}
+
+fourStates('PayStagesPanel (세 단계)', state => feedStages(state), () => <PayStagesPanel adminTicket="x" />);
+
+it('PayStagesPanel — 할 일이 있으면 제작대기 탭부터 열고 단계별 버튼을 그린다', async () => {
+  feedStages('ok');
+  const container = await mount(<PayStagesPanel adminTicket="x" />);
+  await waitFor(() => expect(container.textContent ?? '').toContain('결제완료(제작대기) 3'));
+  const text = container.textContent ?? '';
+  expect(text).toContain('결제요청 1');
+  expect(text).toContain('제작요청완료 1');
+  expect(text).toContain('제작 요청');          // MD2 — 아직 스위트북에 안 올림
+  expect(text).toContain('주문 넣기');          // MD3 — 올림
+  expect(text).toContain('충전금이 모자랍니다'); // MD3 — 잔액 부족
+  expect(text).toContain('차익');
+  expect(renderCrash(), `렌더 예외:\n${renderCrash()}`).toBeNull();
+});
 
 fourStates('Print (묶음 바구니)', state => {
   localStorage.clear();
@@ -352,13 +391,8 @@ fourStates('Print (묶음 바구니)', state => {
         volumes: [{ volume: 1, from: '2026-01', to: '2026-02', pages: 50, blanks: 10, price: 20000,
           held: { path: 'b/1_inner.pdf', coverPath: 'b/1_cover.pdf', pages: 50, spec: 'S', title: 't', ref: 'r2' } }] },
     ]));
-    // 보낸 결제 링크 — 하나는 칸이 빠진 옛 모양
-    localStorage.setItem('print_paylinks', JSON.stringify([
-      { orderRef: 'MD1', url: 'https://x/shop/print/pay?t=a', token: 'a', names: ['가'], books: 1, amount: 25000,
-        env: 'sandbox', createdAt: '2026-12-07T00:00:00Z', expiresAt: 2000000000, status: 'paid' },
-      { orderRef: 'MD2', url: 'u', token: 't' },
-    ]));
   }
+  feedStages(state);
 }, () => <Print />);
 
 // ───────────────────────── 결제 링크 (고객) ─────────────────────────

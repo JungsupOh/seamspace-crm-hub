@@ -3,9 +3,9 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { GeneratedFile, HeldPdf, Quote } from '../lib/print';
 import {
-  BUNDLE_KEY, SENT_LINKS_KEY, addSentLink, addToBundle, bundleTotals, loadBundle, loadSentLinks,
-  makeBundleItem, payLinkPeople, removeFromBundle, saveBundle, saveSentLinks, setSentStatus,
-  type BundleItem, type SentLink,
+  BUNDLE_KEY, addToBundle, bundleTotals, loadBundle,
+  makeBundleItem, payLinkPeople, removeFromBundle, saveBundle,
+  type BundleItem,
 } from '../lib/printBundle';
 
 function held(path: string, pages = 120): HeldPdf {
@@ -34,13 +34,6 @@ function quote(volumes: Partial<Quote['volumes'][number]>[], productTotal: numbe
 
 function file(h: HeldPdf | null, pages = 100): GeneratedFile {
   return { name: 'x.pdf', url: 'u', pages, bytes: 1, skipped: [], blanks: 0, held: h ?? undefined };
-}
-
-function sent(ref: string, over: Partial<SentLink> = {}): SentLink {
-  return {
-    orderRef: ref, url: `https://x/shop/print/pay?t=${ref}`, token: `tok-${ref}`, names: ['가'], books: 1,
-    amount: 25000, env: 'sandbox', createdAt: '2026-12-07T00:00:00Z', expiresAt: 2_000_000_000, ...over,
-  };
 }
 
 describe('묶음 합계', () => {
@@ -145,33 +138,5 @@ describe('저장', () => {
       { ...item('b'), volumes: [{ volume: 1, from: '', to: '', pages: 50, blanks: 0, price: 1, bookUid: 'bk' }] },
     ]));
     expect(loadBundle().map(i => i.username)).toEqual(['a']);
-  });
-});
-
-describe('보낸 결제 링크', () => {
-  beforeEach(() => localStorage.clear());
-
-  it('새 링크가 맨 앞, 같은 주문번호는 하나만', () => {
-    const list = addSentLink(addSentLink([sent('A')], sent('B')), sent('A', { amount: 1 }));
-    expect(list.map(l => l.orderRef)).toEqual(['A', 'B']);
-    expect(list[0].amount).toBe(1);
-  });
-
-  it('30개까지만 남긴다', () => {
-    let list: SentLink[] = [];
-    for (let i = 0; i < 35; i++) list = addSentLink(list, sent(`R${i}`));
-    expect(list).toHaveLength(30);
-    expect(list[0].orderRef).toBe('R34');
-  });
-
-  it('상태 갱신', () => {
-    expect(setSentStatus([sent('A'), sent('B')], 'B', 'paid').map(l => l.status)).toEqual([undefined, 'paid']);
-  });
-
-  it('저장·읽기, 깨진 값은 버린다', () => {
-    saveSentLinks([sent('A')]);
-    expect(loadSentLinks().map(l => l.orderRef)).toEqual(['A']);
-    localStorage.setItem(SENT_LINKS_KEY, '[{"x":1}]');
-    expect(loadSentLinks()).toEqual([]);
   });
 });

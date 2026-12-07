@@ -4,15 +4,16 @@
 //       → (여러 명이면 묶음에 담기) → 결제 링크를 만들어 고객에게 보낸다.
 //
 // **관리자는 결제하지 않는다.** PDF 는 우리 버킷에 보관만 하고(스위트북에는 안 보낸다),
-// 고객이 링크에서 배송지를 넣고 결제하면 그때 서버가 스위트북에 올리고 주문한다.
+// 고객이 링크에서 배송지를 넣고 결제한다. 그 뒤 직원이 '결제 링크 주문' 패널에서
+// [제작 요청](스위트북에 책 올리기) → 충전금 확인·충전 → [주문 넣기] 를 한다(PayStagesPanel).
 //
 // /shop 처럼 공개 라우트지만, 심스페이스 일기 서버 관리자 계정으로만 들어올 수 있다.
 // 서버(api/print/login.py)가 허용목록으로 한 번 더 거른다 — 일기 조회 API가 대상
 // 사용자를 요청 본문의 username으로 정하기 때문에 화면 단속만으로는 부족하다.
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowLeft, BookOpen, CalendarClock, CalendarDays, CheckCircle2, Copy, Download, FileText, Link2, Loader2, LogOut, Package, PackagePlus, RefreshCw, Scissors, Search, Trash2, TriangleAlert } from 'lucide-react';
+import { ArrowLeft, BookOpen, CalendarClock, CalendarDays, CheckCircle2, Copy, Download, FileText, Link2, Loader2, LogOut, Package, PackagePlus, Scissors, Search, Trash2, TriangleAlert } from 'lucide-react';
 import { toast } from 'sonner';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 
@@ -27,16 +28,27 @@ import {
   fetchStats, formatWon, formatYm, generateVolume, loadSession, login,
   requote, saveSession, SPLIT_MODE_LABEL,
   type DiaryStats, type GeneratedFile, type PrintSession, type Quote,
-  createPayLink, listHeldOrders, payLinkUrl, submitHeldOrder, viewPayLink,
-  type HeldOrder,
+  createPayLink, payLinkUrl,
   type SplitMode,
   type Vendor,
 } from '@/lib/print';
 import {
-  addSentLink, addToBundle, bundleTotals, loadBundle, loadSentLinks, makeBundleItem,
-  payLinkPeople, removeFromBundle, saveBundle, saveSentLinks, setSentStatus,
-  type BundleItem, type SentLink,
+  addToBundle, bundleTotals, loadBundle, makeBundleItem,
+  payLinkPeople, removeFromBundle, saveBundle,
+  type BundleItem,
 } from '@/lib/printBundle';
+import { PayStagesPanel } from '@/components/print/PayStagesPanel';
+
+/** 방금 만든 결제 링크 — 대화창에 보여 준다. 목록은 서버(PayStagesPanel)가 갖는다. */
+interface CreatedLink {
+  orderRef: string;
+  url: string;
+  names: string[];
+  books: number;
+  amount: number;
+  env: 'sandbox' | 'live';
+  expiresAt: number;
+}
 
 export default function Print() {
   const [session, setSession] = useState<PrintSession | null>(() => loadSession());
@@ -78,43 +90,11 @@ export default function Print() {
   const [bundle, setBundle] = useState<BundleItem[]>(() => loadBundle());
   const bundleSum = useMemo(() => bundleTotals(bundle), [bundle]);
 
-  // 결제 링크 — 만든 직후 보여 줄 링크와, 지금까지 보낸 링크 목록
+  // 결제 링크 — 만든 직후 보여 줄 링크. 세 단계 목록은 PayStagesPanel 이 서버에서 읽는다.
   const [linking, setLinking] = useState<'single' | 'bundle' | null>(null);
-  const [createdLink, setCreatedLink] = useState<SentLink | null>(null);
-  const [sentLinks, setSentLinks] = useState<SentLink[]>(() => loadSentLinks());
-  const [checking, setChecking] = useState<string | null>(null);
-
-  // 결제 완료 · 제작 대기 — 충전금이 모자라 스위트북 주문이 아직 안 들어간 주문
-  const [held, setHeld] = useState<{ creditBalance: number | null; orders: HeldOrder[] } | null>(null);
-  const [submitting, setSubmitting] = useState<string | null>(null);
+  const [createdLink, setCreatedLink] = useState<CreatedLink | null>(null);
+  const [stagesKey, setStagesKey] = useState(0);
   const adminTicket = session?.adminTicket ?? null;
-
-  const loadHeld = useCallback(async () => {
-    if (!adminTicket) return;
-    try {
-      const res = await listHeldOrders(adminTicket);
-      setHeld({ creditBalance: res.creditBalance, orders: res.orders ?? [] });
-    } catch {
-      // 목록을 못 읽어도 나머지 화면은 그대로 쓴다.
-      setHeld(null);
-    }
-  }, [adminTicket]);
-
-  useEffect(() => { void loadHeld(); }, [loadHeld]);
-
-  async function submitHeld(o: HeldOrder) {
-    if (!adminTicket) return;
-    setSubmitting(o.orderRef);
-    try {
-      await submitHeldOrder(adminTicket, o.orderRef);
-      toast.success(`${o.orderRef} 제작 주문을 넣었습니다.`);
-      await loadHeld();
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : '제작 주문을 넣지 못했습니다.', { duration: 15000 });
-    } finally {
-      setSubmitting(null);
-    }
-  }
 
   function updateBundle(next: BundleItem[]) {
     setBundle(next);
@@ -164,6 +144,15 @@ export default function Print() {
     setAdminId('');
     setAdminPw('');
   }
+
+  // 세 단계 패널이 '다시 로그인' 을 받으면 로그아웃. 패널의 불러오기가 이 함수에 걸려 있어
+  // 렌더마다 바뀌면 목록을 계속 다시 부른다 — ref 로 고정한다.
+  const logoutRef = useRef(handleLogout);
+  logoutRef.current = handleLogout;
+  const onStagesAuthError = useCallback(() => {
+    toast.error('결제 링크 기능을 쓰려면 다시 로그인해 주세요.');
+    logoutRef.current();
+  }, []);
 
   function resetQuery() {
     setStats(null);
@@ -327,14 +316,12 @@ export default function Print() {
     setLinking(source);
     try {
       const res = await createPayLink(session.adminTicket, payLinkPeople(items));
-      const link: SentLink = {
-        orderRef: res.orderRef, token: res.token, url: payLinkUrl(res.token),
+      const link: CreatedLink = {
+        orderRef: res.orderRef, url: payLinkUrl(res.token),
         names: res.people, books: res.books, amount: res.totalAmount, env: res.env,
-        createdAt: new Date().toISOString(), expiresAt: res.expiresAt, status: 'unpaid',
+        expiresAt: res.expiresAt,
       };
-      const nextSent = addSentLink(sentLinks, link);
-      setSentLinks(nextSent);
-      saveSentLinks(nextSent);
+      setStagesKey(k => k + 1);
       const sentUsers = new Set(items.map(i => i.username));
       updateBundle(bundle.filter(i => !sentUsers.has(i.username)));
       setCreatedLink(link);
@@ -348,39 +335,13 @@ export default function Print() {
     }
   }
 
-  async function copyLink(link: SentLink) {
+  async function copyLink(link: CreatedLink) {
     try {
       await navigator.clipboard.writeText(link.url);
       toast.success('결제 링크를 복사했습니다. 고객에게 보내 주세요.');
     } catch {
       toast.error('복사하지 못했습니다. 링크를 직접 선택해 복사해 주세요.');
     }
-  }
-
-  /** 고객이 결제했는지 확인한다 — 고객 화면과 같은 조회를 쓴다. */
-  async function checkLink(link: SentLink) {
-    setChecking(link.orderRef);
-    let status: SentLink['status'] = 'unpaid';
-    try {
-      const v = await viewPayLink(link.token);
-      status = v.paid ? 'paid' : 'unpaid';
-      toast.message(v.paid ? `${link.orderRef} 결제·주문 완료` : `${link.orderRef} 아직 결제 전입니다`);
-    } catch (e) {
-      const msg = e instanceof Error ? e.message : '확인하지 못했습니다.';
-      if (msg.includes('만료') || msg.includes('쓸 수 없습니다')) status = 'expired';
-      toast.error(msg);
-    } finally {
-      const next = setSentStatus(sentLinks, link.orderRef, status);
-      setSentLinks(next);
-      saveSentLinks(next);
-      setChecking(null);
-    }
-  }
-
-  function removeSentLink(orderRef: string) {
-    const next = sentLinks.filter(l => l.orderRef !== orderRef);
-    setSentLinks(next);
-    saveSentLinks(next);
   }
 
   /** 방금 만든 책을 묶음 바구니에 담고, 다음 사용자를 조회할 수 있게 화면을 비운다. */
@@ -570,102 +531,14 @@ export default function Print() {
                     : <><Link2 className="h-4 w-4 mr-2" />결제 링크 만들기 · {formatWon(bundleSum.grandTotal)}</>}
                 </Button>
                 <p className="text-[11px] text-muted-foreground">
-                  PDF 는 우리 저장소에 보관되고, 고객이 링크에서 결제하면 그때 인쇄 업체로 넘어갑니다.
+                  PDF 는 우리 저장소에 보관됩니다. 고객이 결제한 뒤 직원이 제작 요청을 해야 인쇄 업체로 넘어갑니다.
                   묶음 목록은 이 브라우저에 저장되며, 다른 사용자를 조회해 계속 담을 수 있습니다.
                 </p>
               </div>
             )}
 
-            {/* ── 결제 완료 · 제작 대기 ── 고객은 결제를 마쳤는데 충전금이 모자라 스위트북 주문이
-                아직 안 들어간 주문. 충전한 뒤 '제작 넣기'. 고객 화면에는 결제 완료로만 보인다. */}
-            {held && held.orders.length > 0 && (
-              <div className="bg-white rounded-2xl border-2 border-rose-300 p-5 space-y-3">
-                <div className="flex items-baseline justify-between">
-                  <p className="text-sm font-medium flex items-center gap-1.5 text-rose-700">
-                    <TriangleAlert className="h-4 w-4" />결제 완료 · 제작 대기 {held.orders.length}건
-                  </p>
-                  {held.creditBalance != null && (
-                    <p className="text-xs text-muted-foreground tabular">충전금 잔액 {formatWon(held.creditBalance)}</p>
-                  )}
-                </div>
-                <p className="text-xs text-muted-foreground">
-                  고객 결제는 끝났습니다. 스위트북 충전금을 채운 뒤 제작 넣기를 눌러 주세요.
-                  {(() => {
-                    const need = held.orders.reduce((n, o) => n + (o.creditNeeded ?? 0), 0);
-                    return need > 0 ? ` 필요한 원가 합계 약 ${formatWon(need)}.` : '';
-                  })()}
-                </p>
-                <div className="rounded-xl border border-border divide-y">
-                  {held.orders.map(o => (
-                    <div key={o.orderRef} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
-                      <div className="min-w-0">
-                        <p className="font-medium truncate">
-                          {o.names || '-'}
-                          <span className="text-xs text-muted-foreground font-normal ml-1.5">받는 분 {o.recipientName}</span>
-                        </p>
-                        <p className="text-xs text-muted-foreground tabular">
-                          {o.orderRef} · {o.books}권 · 결제 {formatWon(o.totalAmount)}
-                          {o.creditNeeded != null && ` · 원가 ${formatWon(o.creditNeeded)}`}
-                          {o.status === 'ORDER_FAILED' && <span className="text-rose-600"> · 주문 오류</span>}
-                        </p>
-                      </div>
-                      <Button size="sm" onClick={() => void submitHeld(o)} disabled={submitting !== null}>
-                        {submitting === o.orderRef ? <Loader2 className="h-4 w-4 animate-spin" /> : '제작 넣기'}
-                      </Button>
-                    </div>
-                  ))}
-                </div>
-                <button type="button" onClick={() => void loadHeld()}
-                  className="text-xs text-muted-foreground hover:text-foreground flex items-center gap-1">
-                  <RefreshCw className="h-3 w-3" />다시 불러오기
-                </button>
-              </div>
-            )}
-
-            {/* ── 보낸 결제 링크 ── 다시 복사하고, 고객이 결제했는지 확인한다 */}
-            {sentLinks.length > 0 && (
-              <div className="bg-white rounded-2xl border border-border p-5 space-y-3">
-                <p className="text-sm font-medium flex items-center gap-1.5">
-                  <Link2 className="h-4 w-4" />보낸 결제 링크
-                </p>
-                <div className="rounded-xl border border-border divide-y">
-                  {sentLinks.map(l => {
-                    const expired = l.status === 'expired' || l.expiresAt * 1000 < Date.now();
-                    const badge = l.status === 'paid'
-                      ? <span className="text-[11px] rounded px-1.5 py-0.5 bg-teal-50 text-teal-700">결제 완료</span>
-                      : expired
-                        ? <span className="text-[11px] rounded px-1.5 py-0.5 bg-muted text-muted-foreground">만료</span>
-                        : <span className="text-[11px] rounded px-1.5 py-0.5 bg-amber-50 text-amber-700">결제 전</span>;
-                    return (
-                      <div key={l.orderRef} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
-                        <div className="min-w-0">
-                          <p className="font-medium truncate flex items-center gap-2">
-                            {l.names.join('·')} {badge}
-                            {l.env !== 'live' && <span className="text-[11px] text-amber-700">테스트</span>}
-                          </p>
-                          <p className="text-xs text-muted-foreground tabular">
-                            {l.orderRef} · {l.books}권 · {formatWon(l.amount)}
-                            {' · '}{new Date(l.expiresAt * 1000).toLocaleDateString('ko-KR')}까지
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button type="button" title="링크 복사" onClick={() => void copyLink(l)}
-                            className="text-muted-foreground hover:text-foreground"><Copy className="h-4 w-4" /></button>
-                          <button type="button" title="결제 여부 확인" onClick={() => void checkLink(l)}
-                            disabled={checking === l.orderRef}
-                            className="text-muted-foreground hover:text-foreground disabled:opacity-40">
-                            <RefreshCw className={`h-4 w-4 ${checking === l.orderRef ? 'animate-spin' : ''}`} />
-                          </button>
-                          <button type="button" title="목록에서 지우기 (링크는 그대로 유효)"
-                            onClick={() => removeSentLink(l.orderRef)}
-                            className="text-muted-foreground hover:text-red-600"><Trash2 className="h-4 w-4" /></button>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
+            {/* ── 결제 링크 주문 세 단계 ── 결제요청 / 결제완료(제작대기) / 제작요청완료 */}
+            <PayStagesPanel adminTicket={adminTicket} refreshKey={stagesKey} onAuthError={onStagesAuthError} />
 
             {/* ── 3단계: 현황 + 견적 ──────────────────────────────── */}
             {stats && (
@@ -1075,7 +948,7 @@ export default function Print() {
             <div className="space-y-3 text-sm">
               {createdLink.env !== 'live' && (
                 <p className="rounded-lg bg-amber-50 border border-amber-200 p-2 text-xs text-amber-800">
-                  테스트(Sandbox) 링크입니다. 결제 없이 주문만 접수되고 실제로 제작되지 않습니다.
+                  테스트(Sandbox) 링크입니다. 결제 없이 결제완료로 넘어가고 실제로 제작되지 않습니다.
                 </p>
               )}
               <div className="rounded-lg bg-muted/40 p-3 space-y-1.5">
@@ -1101,9 +974,9 @@ export default function Print() {
                 <Copy className="h-4 w-4 mr-2" />링크 복사
               </Button>
               <p className="text-xs text-muted-foreground">
-                고객이 이 링크에서 배송지를 입력하고 결제하면, 그때 인쇄 업체로 넘어가 제작이 시작됩니다.
-                결제 전에는 아무것도 인쇄되지 않습니다. 보낸 링크는 화면의 &lsquo;보낸 결제 링크&rsquo;에서 다시
-                복사하고 결제 여부를 확인할 수 있습니다.
+                고객이 이 링크에서 배송지를 입력하고 결제하면 &lsquo;결제완료(제작대기)&rsquo;로 넘어옵니다.
+                그다음 제작 요청 → 충전금 확인 → 주문 넣기를 해야 인쇄가 시작됩니다.
+                링크는 &lsquo;결제요청&rsquo; 목록에서 다시 복사하거나 취소할 수 있습니다.
               </p>
             </div>
           )}

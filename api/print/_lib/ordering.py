@@ -69,16 +69,27 @@ def _as_int(value, default=None):
         return default
 
 
-# 결제는 됐는데 스위트북 주문이 아직 안 들어간 상태. 관리자가 충전한 뒤 /print 에서 '제작 넣기'.
-#   AWAITING_CREDIT  충전금 부족(402) — 충전하면 넣을 수 있다
-#   ORDER_FAILED     그 밖의 이유로 주문 실패 — 원인을 보고 다시 넣는다
-HELD_STATUSES = ("AWAITING_CREDIT", "ORDER_FAILED")
+# ── 결제 링크 주문의 단계 (print_orders.status) ───────────────────────
+# 스위트북 주문 상태값(PAID·CONFIRMED·SHIPPED …)과 겹치지 않는 이름을 쓴다 — 웹훅이 같은
+# 칸을 스위트북 값으로 덮어쓰므로, 겹치면 단계 구분이 무너진다.
+#
+#   PAYMENT_REQUESTED    결제요청 — 링크를 만들었고 고객 결제 전. 수령인은 빈 값
+#   AWAITING_PRODUCTION  결제완료(제작대기) — 고객 결제 끝. 스위트북에는 아직 아무것도 없다
+#   BOOKS_READY          결제완료(제작대기) — 직원이 [제작 요청]으로 스위트북에 책을 올렸다. 주문 전
+#   CANCELLED            결제요청 단계에서 직원이 취소
+#   (그 뒤)              [주문 넣기] 후 스위트북 상태 — 제작요청완료. vendor_order_uid 가 있다
+REQUESTED = "PAYMENT_REQUESTED"
+AWAITING = "AWAITING_PRODUCTION"
+BOOKS_READY = "BOOKS_READY"
+CANCELLED = "CANCELLED"
+WAITING_STATUSES = (AWAITING, BOOKS_READY)
+LOCAL_STATUSES = (REQUESTED, AWAITING, BOOKS_READY, CANCELLED)
 
 
 def save_order(order_ref, order, shipping, ctx, live, status=None):
     """
-    주문 내역을 print_orders 에 남긴다. 실패해도 예외를 올리지 않는다 —
-    호출부에서 주문 성공 응답을 막으면 안 되기 때문이다.
+    주문 내역을 print_orders 에 남긴다. 실패하면 RuntimeError — 호출부가 정한다
+    (결제요청은 실패하면 링크를 주지 않고, 주문 뒤 기록 실패는 호출부가 삼킨다).
     """
     base, key = supabase()
     volumes = ctx.get("volumes") or []
@@ -103,7 +114,8 @@ def save_order(order_ref, order, shipping, ctx, live, status=None):
         "total_amount": _as_int(ctx.get("totalAmount"), 0),
         "vendor_cost": _as_int((order or {}).get("totalAmount")),
         "status": status or (order or {}).get("orderStatus") or "ORDERED",
-        "ordered_at": datetime.now(timezone.utc).isoformat(),
+        # 결제요청 단계는 아직 결제 전 — 결제 시각은 mark_paid 가 넣는다.
+        "ordered_at": None if status == REQUESTED else datetime.now(timezone.utc).isoformat(),
     }
     res = requests.post(
         f"{base}/rest/v1/print_orders",
@@ -136,16 +148,15 @@ def require_shipping(shipping):
 
 def find_order(order_ref):
     """
-    print_orders 에서 주문번호로 찾는다. 없으면 None.
+    print_orders 에서 주문번호로 한 행을 통째로 읽는다. 없으면 None.
 
-    결제 링크가 이미 쓰였는지 보는 데 쓴다. 조회가 실패하면 예외를 올린다 —
-    호출부가 '모름' 을 '없음' 으로 착각하지 않게.
+    조회가 실패하면 예외를 올린다 — 호출부가 '모름' 을 '없음' 으로 착각하지 않게.
     """
     base, key = supabase()
     res = requests.get(
         f"{base}/rest/v1/print_orders",
-        params={"order_ref": f"eq.{order_ref}", "select": "order_ref,status,ordered_at", "limit": "1"},
-        headers={"Authorization": f"Bearer {key}", "apikey": key},
+        params={"order_ref": f"eq.{order_ref}", "select": "*", "limit": "1"},
+        headers=_rest_headers(key),
         timeout=20,
     )
     if not res.ok:
@@ -160,39 +171,92 @@ def _rest_headers(key, extra=None):
     return h
 
 
-def held_orders():
-    """결제 완료 · 제작 대기 주문 (오래된 순)."""
+def _patch(order_ref, fields, only_status=None):
+    """
+    한 행을 고친다. only_status 를 주면 그 상태일 때만 고친다 — 두 직원이 같은 버튼을 눌러도
+    단계가 뒤로 가지 않게. 고친 행 수를 돌려준다.
+    """
+    base, key = supabase()
+    params = {"order_ref": f"eq.{order_ref}"}
+    if only_status:
+        params["status"] = f"in.({','.join(only_status)})"
+    res = requests.patch(
+        f"{base}/rest/v1/print_orders",
+        params=params,
+        headers=_rest_headers(key, {"Content-Type": "application/json", "Prefer": "return=representation"}),
+        data=json.dumps({**fields, "updated_at": datetime.now(timezone.utc).isoformat()}),
+        timeout=20,
+    )
+    if not res.ok:
+        raise RuntimeError(f"HTTP {res.status_code}: {res.text[:200]}")
+    return len(res.json() or [])
+
+
+def create_request(order_ref, ctx, live):
+    """결제요청 — 링크를 만들 때 행을 만든다. 수령인은 결제 때 채운다."""
+    save_order(order_ref, None, {}, ctx, live, status=REQUESTED)
+
+
+def mark_paid(order_ref, shipping, paid_at=None):
+    """고객 결제 완료 — 배송지·결제 시각을 넣고 제작대기로. 결제요청 상태일 때만."""
+    return _patch(order_ref, {
+        "recipient_name": shipping.get("recipientName", ""),
+        "recipient_phone": shipping.get("recipientPhone", ""),
+        "postal_code": shipping.get("postalCode"),
+        "address1": shipping.get("address1"),
+        "address2": shipping.get("address2") or None,
+        "shipping_memo": shipping.get("memo") or None,
+        "status": AWAITING,
+        "ordered_at": paid_at or datetime.now(timezone.utc).isoformat(),
+    }, only_status=(REQUESTED,))
+
+
+def mark_books_ready(order_ref, book_uids):
+    """[제작 요청] 끝 — 스위트북에 책을 올렸다."""
+    return _patch(order_ref, {"book_uids": list(book_uids), "status": BOOKS_READY},
+                  only_status=WAITING_STATUSES)
+
+
+def mark_cancelled(order_ref):
+    """결제요청 취소 — 결제 전에만."""
+    return _patch(order_ref, {"status": CANCELLED, "cancelled_at": datetime.now(timezone.utc).isoformat()},
+                  only_status=(REQUESTED,))
+
+
+def mark_ordered(order_ref, order):
+    """[주문 넣기] 끝 — 웹훅이 vendor_order_uid 로 이 행을 찾아 알림톡을 보낸다."""
+    return _patch(order_ref, {
+        "vendor_order_uid": (order or {}).get("orderUid"),
+        "vendor_cost": _as_int((order or {}).get("totalAmount")),
+        "status": (order or {}).get("orderStatus") or "ORDERED",
+    })
+
+
+def list_paylink_orders(env, limit=50):
+    """
+    결제 링크 주문을 세 단계로 나눠 돌려준다.
+
+    결제 링크로 만든 행만 — volumes 의 payLink 표시로 고른다(관리자 직접 주문·학생 주문 제외).
+    제작요청완료는 최근 limit 건.
+    """
     base, key = supabase()
     res = requests.get(
         f"{base}/rest/v1/print_orders",
         params={
-            "status": f"in.({','.join(HELD_STATUSES)})",
-            "select": "order_ref,status,vendor_env,diary_name,recipient_name,recipient_phone,postal_code,"
-                      "address1,address2,shipping_memo,book_uids,volumes,total_amount,ordered_at,created_at",
-            "order": "created_at.asc",
+            "vendor_env": f"eq.{env}",
+            "volumes": 'cs.[{"payLink":true}]',
+            "select": "*",
+            "order": "created_at.desc",
+            "limit": "300",
         },
         headers=_rest_headers(key),
         timeout=20,
     )
     if not res.ok:
         raise RuntimeError(f"HTTP {res.status_code}: {res.text[:200]}")
-    return res.json()
-
-
-def mark_ordered(order_ref, order):
-    """대기 주문을 스위트북에 넣은 뒤 기록을 고친다. 웹훅이 vendor_order_uid 로 이 행을 찾는다."""
-    base, key = supabase()
-    res = requests.patch(
-        f"{base}/rest/v1/print_orders",
-        params={"order_ref": f"eq.{order_ref}"},
-        headers=_rest_headers(key, {"Content-Type": "application/json", "Prefer": "return=minimal"}),
-        data=json.dumps({
-            "vendor_order_uid": (order or {}).get("orderUid"),
-            "vendor_cost": _as_int((order or {}).get("totalAmount")),
-            "status": (order or {}).get("orderStatus") or "ORDERED",
-            "updated_at": datetime.now(timezone.utc).isoformat(),
-        }),
-        timeout=20,
-    )
-    if not res.ok:
-        raise RuntimeError(f"HTTP {res.status_code}: {res.text[:200]}")
+    rows = res.json() or []
+    requested = [r for r in rows if r.get("status") == REQUESTED]
+    waiting = [r for r in rows if r.get("status") in WAITING_STATUSES and not r.get("vendor_order_uid")]
+    waiting.sort(key=lambda r: r.get("ordered_at") or r.get("created_at") or "")   # 먼저 결제한 순
+    done = [r for r in rows if r.get("vendor_order_uid")][:limit]
+    return {"requested": requested, "waiting": waiting, "done": done}

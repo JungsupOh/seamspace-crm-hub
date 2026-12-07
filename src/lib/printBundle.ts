@@ -1,8 +1,9 @@
 // /print 묶음 — 여러 사용자의 책을 결제 링크 하나(배송지 하나·주문 한 건)로 보낸다.
 //
 // 관리자는 결제하지 않는다. 사용자별로 PDF 를 만들어 바구니에 담고, 결제 링크를 만들어
-// 고객에게 보낸다. 고객이 배송지를 넣고 결제하면 그때 서버가 스위트북에 책을 올리고 주문한다.
-// **결제 전에는 스위트북에 아무것도 없다** — PDF 는 우리 버킷에 보관만 된다(HeldPdf).
+// 고객에게 보낸다. 고객이 결제하면 직원이 제작 요청·주문을 넣는다(PayStagesPanel).
+// **그 전에는 스위트북에 아무것도 없다** — PDF 는 우리 버킷에 보관만 된다(HeldPdf).
+// 보낸 링크 목록은 서버(print_orders)에 있다. 예전 localStorage 'print_paylinks' 는 쓰지 않는다.
 //
 // **localStorage 에 둔다.** 여러 명을 차례로 조회·생성하는 데 시간이 걸리고, 그사이 새로고침이나
 // 로그인 만료가 나도 이미 만든 PDF 를 잃으면 안 된다.
@@ -154,48 +155,4 @@ export function payLinkPeople(items: BundleItem[]): PayLinkPerson[] {
       volume: v.volume, from: v.from, to: v.to, pages: v.pages, blanks: v.blanks, held: v.held,
     })),
   }));
-}
-
-// ── 보낸 결제 링크 ─────────────────────────────────────
-// 링크를 만든 뒤 대화창을 닫아도 다시 복사하고 결제 여부를 볼 수 있게 남겨 둔다.
-
-export interface SentLink {
-  orderRef: string;
-  url: string;
-  token: string;
-  names: string[];
-  books: number;
-  amount: number;
-  env: 'sandbox' | 'live';
-  createdAt: string;
-  expiresAt: number;    // epoch 초
-  /** 마지막으로 확인한 상태 */
-  status?: 'unpaid' | 'paid' | 'expired';
-}
-
-export const SENT_LINKS_KEY = 'print_paylinks';
-const SENT_LIMIT = 30;
-
-function isSent(x: unknown): x is SentLink {
-  const o = x as SentLink;
-  // 화면이 names.join·금액·만료일을 바로 그리므로 그 칸이 없는 값은 버린다.
-  return !!o && typeof o.orderRef === 'string' && typeof o.url === 'string' && typeof o.token === 'string'
-    && Array.isArray(o.names) && typeof o.amount === 'number' && typeof o.expiresAt === 'number';
-}
-
-export function loadSentLinks(): SentLink[] {
-  return readList(SENT_LINKS_KEY, isSent);
-}
-
-export function saveSentLinks(items: SentLink[]) {
-  writeList(SENT_LINKS_KEY, items.slice(0, SENT_LIMIT));
-}
-
-/** 새 링크를 맨 앞에. 오래된 건 30개 넘으면 버린다. */
-export function addSentLink(items: SentLink[], link: SentLink): SentLink[] {
-  return [link, ...items.filter(i => i.orderRef !== link.orderRef)].slice(0, SENT_LIMIT);
-}
-
-export function setSentStatus(items: SentLink[], orderRef: string, status: SentLink['status']): SentLink[] {
-  return items.map(i => (i.orderRef === orderRef ? { ...i, status } : i));
 }

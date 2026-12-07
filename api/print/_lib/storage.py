@@ -91,3 +91,18 @@ def download_pdf(path_in_bucket):
     if res.status_code != 200:
         raise RuntimeError(f"보관된 PDF 를 찾지 못했습니다 (HTTP {res.status_code}): {path_in_bucket}")
     return res.content
+
+
+def exists(path_in_bucket):
+    """
+    보관된 PDF 가 있는지 — 첫 1바이트만 받아 본다. 고객 결제를 승인하기 전에 확인한다
+    (파일이 없는데 돈부터 받으면 안 된다).
+    """
+    path_in_bucket = safe_key(path_in_bucket)
+    base, key = _config()
+    res = requests.get(
+        f"{base}/storage/v1/object/{BUCKET}/{path_in_bucket}",
+        headers={"Authorization": f"Bearer {key}", "apikey": key, "Range": "bytes=0-0"},
+        timeout=30,
+    )
+    return res.status_code in (200, 206)

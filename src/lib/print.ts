@@ -396,8 +396,6 @@ export interface PayLinkOrderResult {
   orderRef: string;
   saved: boolean;
   paid: boolean;
-  /** 결제는 됐고 제작 주문은 대기 중(충전금 부족 등). 고객 화면에는 드러내지 않는다. */
-  queued?: boolean;
   people: PayLinkView['people'];
   totalAmount: number;
   receiptUrl: string | null;
@@ -415,26 +413,81 @@ export function payLinkUrl(token: string, origin = window.location.origin) {
   return `${origin}/shop/print/pay?t=${encodeURIComponent(token)}`;
 }
 
-// ── 결제 완료 · 제작 대기 (관리자) ─────────────────────
-// 고객 결제는 끝났는데 스위트북 주문이 아직 안 들어간 주문. 충전 후 '제작 넣기'.
+// ── 결제 링크 주문 세 단계 (관리자) ─────────────────────
+// 결제요청 → 결제완료(제작대기) → 제작요청완료. 직원이 [제작 요청](스위트북에 책 올리기) →
+// 충전금 확인·충전 → [주문 넣기] 를 직접 한다(api/print/paylink.py 머리말).
 
-export interface HeldOrder {
+export type PayStage = 'requested' | 'waiting' | 'done';
+
+export interface PayLinkOrder {
   orderRef: string;
-  status: 'AWAITING_CREDIT' | 'ORDER_FAILED' | string;
+  /** PAYMENT_REQUESTED · AWAITING_PRODUCTION · BOOKS_READY · (주문 뒤) 스위트북 상태 */
+  status: string;
   names: string;
-  recipientName: string;
   books: number;
+  pages: (number | null)[];
+  /** 고객 결제액(마진 포함 판매가) */
   totalAmount: number;
-  creditNeeded: number | null;
+  /** 스위트북 원가 — 주문 뒤 기록값 */
+  vendorCost: number | null;
+  margin: number | null;
+  recipientName: string;
+  recipientPhone: string;
+  createdAt: string | null;
   paidAt: string | null;
+  trackingCarrier: string | null;
+  trackingNumber: string | null;
+  /** BOOKS_READY 일 때 스위트북 견적 */
+  creditNeeded?: number | null;
+  creditBalance?: number | null;
+  creditSufficient?: boolean;
 }
 
-export function listHeldOrders(adminTicket: string) {
-  return post<{ env: 'sandbox' | 'live'; creditBalance: number | null; orders: HeldOrder[] }>(
-    'paylink', { action: 'held', adminTicket },
+export interface PayLinkStages {
+  env: 'sandbox' | 'live';
+  creditBalance: number | null;
+  requested: PayLinkOrder[];
+  waiting: PayLinkOrder[];
+  done: PayLinkOrder[];
+}
+
+export function listPayLinkStages(adminTicket: string) {
+  return post<PayLinkStages>('paylink', { action: 'stages', adminTicket });
+}
+
+export function relinkPayLink(adminTicket: string, orderRef: string) {
+  return post<{ token: string; orderRef: string; expiresAt: number }>('paylink', { action: 'relink', adminTicket, orderRef });
+}
+
+export function cancelPayLink(adminTicket: string, orderRef: string) {
+  return post<{ ok: true }>('paylink', { action: 'cancel', adminTicket, orderRef });
+}
+
+/** [제작 요청] — 보관 PDF 를 스위트북에 올리고 원가·잔액을 받는다 */
+export function prepareProduction(adminTicket: string, orderRef: string) {
+  return post<{ ok: true; orderRef: string; creditNeeded?: number | null; creditBalance?: number | null; creditSufficient?: boolean }>(
+    'paylink', { action: 'prepare', adminTicket, orderRef },
   );
 }
 
-export function submitHeldOrder(adminTicket: string, orderRef: string) {
+/** [주문 넣기] — 충전금에서 원가가 빠진다. 모자라면 오류(402) */
+export function submitProduction(adminTicket: string, orderRef: string) {
   return post<{ ok: true; orderRef: string; saved: boolean }>('paylink', { action: 'submit', adminTicket, orderRef });
+}
+
+/** 관리자 목록에 보일 단계 이름 */
+export function payStageLabel(status: string): string {
+  switch (status) {
+    case 'PAYMENT_REQUESTED': return '결제 대기';
+    case 'AWAITING_PRODUCTION': return '제작 요청 전';
+    case 'BOOKS_READY': return '책 올림 · 주문 전';
+    case 'PAID': return '주문 접수';
+    case 'CONFIRMED': return '제작 확정';
+    case 'IN_PRODUCTION': return '제작 중';
+    case 'PRODUCTION_COMPLETE': return '제작 완료';
+    case 'SHIPPED': return '배송 중';
+    case 'DELIVERED': return '배송 완료';
+    case 'CANCELLED': return '취소';
+    default: return status || '-';
+  }
 }
