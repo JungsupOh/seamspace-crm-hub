@@ -24,6 +24,12 @@ export interface QuotePdfData {
   paymentUrl?: string;     // 결제 페이지 URL (있으면 PDF에 QR + URL 표시)
 }
 
+// 견적서 PDF 압축 설정 (시험에서 첨부 상한 회귀 검사용으로 내보냄, CRM-031).
+// 둘 다 빼면 jsPDF 가 PNG 픽셀을 무압축으로 넣어 A4 한 장이 10MB 를 넘고
+// send-email-authed 첨부 상한(9MB)에 걸려 발송이 막힌다. 둘 다 무손실이라 화질은 그대로.
+export const QUOTE_PDF_DOC_OPTIONS = { orientation: 'portrait', unit: 'mm', format: 'a4', compress: true } as const;
+export const QUOTE_PDF_IMAGE_COMPRESSION = 'FAST' as const;
+
 function getS2BNumber(plan: string, duration: number): string {
   return S2B_MAP[plan]?.[duration] ?? '';
 }
@@ -270,10 +276,10 @@ async function buildPdfBlob(data: QuotePdfData): Promise<{ blob: Blob; fileName:
     });
 
     const imgData = canvas.toDataURL('image/png');
-    const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+    const pdf = new jsPDF({ ...QUOTE_PDF_DOC_OPTIONS });
     const pdfW = pdf.internal.pageSize.getWidth();
     const pdfH = (canvas.height * pdfW) / canvas.width;
-    pdf.addImage(imgData, 'PNG', 0, 0, pdfW, pdfH);
+    pdf.addImage(imgData, 'PNG', 0, 0, pdfW, pdfH, undefined, QUOTE_PDF_IMAGE_COMPRESSION);
 
     // URL 영역에 정확한 클릭 가능 hyperlink 추가
     // (이미지 안 텍스트의 OCR 인식 오류로 잘못된 URL로 이동하는 문제 방지)
