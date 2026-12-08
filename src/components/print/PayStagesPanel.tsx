@@ -38,12 +38,11 @@ function errMsg(e: unknown, fallback: string) {
 }
 
 /** 판매가 · 원가 · 차익 한 줄 */
-function Money({ o, cost, estimated = false }: { o: PayLinkOrder; cost: number | null | undefined; estimated?: boolean }) {
-  const pre = estimated ? '예상 ' : '';
+function Money({ o, cost }: { o: PayLinkOrder; cost: number | null | undefined }) {
   return (
     <span className="tabular">
       판매 {formatWon(o.totalAmount)}
-      {cost != null && <> · {pre}원가 {formatWon(cost)} · <span className="text-teal-700">{pre}차익 {formatWon(o.totalAmount - cost)}</span></>}
+      {cost != null && <> · 원가 {formatWon(cost)} · <span className="text-teal-700">차익 {formatWon(o.totalAmount - cost)}</span></>}
     </span>
   );
 }
@@ -210,7 +209,7 @@ export function PayStagesPanel({ adminTicket, refreshKey = 0, onAuthError }: Pro
                             받는 분 {o.recipientName || '-'} · {o.books}권 · {shortDate(o.paidAt)} 결제
                           </p>
                           <p className="text-xs text-muted-foreground">
-                            {ready ? <Money o={o} cost={o.creditNeeded} /> : <Money o={o} cost={o.estimatedCost} estimated />}
+                            <Money o={o} cost={ready ? o.creditNeeded : o.estimatedCost} />
                           </p>
                           {short && (
                             <p className="text-xs text-rose-600">

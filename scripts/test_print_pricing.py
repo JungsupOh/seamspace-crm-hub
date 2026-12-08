@@ -481,6 +481,11 @@ for pages, want in (([50], 16080), ([120], 23780)):
 check(pricing.estimate_cost([40]) is None, "범위 밖 페이지는 예상 원가 없음")
 check(pricing.estimate_cost([]) is None, "책이 없으면 예상 원가 없음")
 check(pricing.estimate_cost([60], "ddukddak") is None, "뚝딱샵은 원가표 없음")
+spec = {"priceBase": 11900.0, "pricePerIncrement": 200.0, "pageMin": 50, "pageIncrement": 2}
+check(pricing.estimate_cost([52], spec=spec) == int((12100 + 2727) * 1.1) // 10 * 10, "판형 단가: 2쪽당 200원 (52p)")
+check(pricing.estimate_cost([140, 50], spec=spec) == pricing.estimate_cost([140, 50]), "판형 단가 = 표 값 (2026-12)")
+check(pricing.estimate_cost([60], spec={**spec, "priceBase": 13000.0}) == int((13000 + 1000 + 2727) * 1.1) // 10 * 10,
+      "계정 단가가 바뀌면 판형 값을 따른다")
 if FAIL:
     print(f"✗ {len(FAIL)}건 실패", FAIL[-5:])
     sys.exit(1)

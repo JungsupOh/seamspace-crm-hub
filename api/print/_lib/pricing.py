@@ -93,9 +93,11 @@ VENDORS = {
         "block_supply": 1000,          # 10p당 — 스위트북 원가와 동일
         # 스위트북 배송비는 박스당 3,000원이고 A5 는 150권/박스라 분권해도 한 박스다.
         "shipping_fee": 3000,
-        # 스위트북 원가(공급가) — 견적 API 실측(2026-10): 50p 11,900 / 120p 18,900, 배송 2,727.
+        # 스위트북 원가(공급가) — 판형 조회(2026-12 운영): 50p 11,900 + 2p 당 200. 배송 2,727(견적 실측).
         # 충전금 차감액 = (상품 + 배송) × 1.1 을 10원 단위 버림 (50p → 16,080, 120p → 23,780).
+        # 실제 계산은 판형 API 값을 우선 쓴다(estimate_cost(spec=…)). 이 값은 조회 실패 때만.
         "cost_base_supply": 11900,
+        "cost_per_increment": 200,
         "cost_shipping_supply": 2727,
     },
 }
@@ -248,20 +250,28 @@ def price_for(pages, vendor=DEFAULT_VENDOR, first=True):
     return _vat(base + blocks * v["block_supply"])
 
 
-def estimate_cost(pages_list, vendor="sweetbook"):
+def estimate_cost(pages_list, vendor="sweetbook", spec=None):
     """
-    책을 스위트북에 올리기 전에 보는 **예상 원가**(충전금 차감액, VAT 포함). 가격표 기준이라
-    실제 값은 책을 올린 뒤 스위트북 견적(paidCreditAmount)이 정한다. 계산할 수 없으면 None.
+    스위트북 충전금 차감액(원가, VAT 포함)을 책을 올리기 전에 계산한다. 계산할 수 없으면 None.
+
+    spec 은 스위트북 GET /book-specs/{uid} 응답(priceBase·pricePerIncrement·pageMin·pageIncrement) —
+    계정에 설정된 실제 단가다. 없으면(조회 실패) 아래 표의 값(2026-12 운영 조회값과 같음)으로 계산한다.
+    충전금 차감액 = (권별 단가 합 + 배송 2,727) × 1.1, 10원 단위 버림 — 견적 API 실측과 일치.
     """
     v = VENDORS[resolve_vendor(vendor)]
     if "cost_base_supply" not in v or not pages_list:
         return None
-    supply = v["cost_shipping_supply"]
+    spec = spec or {}
+    base = float(spec.get("priceBase") or v["cost_base_supply"])
+    per_inc = float(spec.get("pricePerIncrement") or v["cost_per_increment"])
+    page_min = int(spec.get("pageMin") or v["page_min"])
+    inc = int(spec.get("pageIncrement") or v["page_increment"])
+    supply = float(v["cost_shipping_supply"])
     for pages in pages_list:
         if not pages or not (v["page_min"] <= int(pages) <= v["page_max"]):
             return None
-        supply += v["cost_base_supply"] + math.ceil((int(pages) - v["page_min"]) / v["block_pages"]) * v["block_supply"]
-    return _vat(supply) // 10 * 10
+        supply += base + max(0, int(pages) - page_min) / inc * per_inc
+    return int(supply * VAT_NUM / VAT_DEN) // 10 * 10
 
 
 def shipping_fee(vendor=DEFAULT_VENDOR):

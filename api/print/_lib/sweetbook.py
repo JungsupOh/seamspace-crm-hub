@@ -101,6 +101,20 @@ def book_specs():
     return _call("GET", "/book-specs", headers=_headers())
 
 
+_SPEC_CACHE = {}
+
+
+def book_spec(spec_uid):
+    """판형 상세(단가 포함). 함수 인스턴스가 살아 있는 동안 10분 캐시 — 목록 열 때마다 부르지 않게."""
+    import time
+    hit = _SPEC_CACHE.get(spec_uid)
+    if hit and time.time() - hit[0] < 600:
+        return hit[1]
+    data = _call("GET", f"/book-specs/{spec_uid}", headers=_headers()) or {}
+    _SPEC_CACHE[spec_uid] = (time.time(), data)
+    return data
+
+
 def credits():
     return _call("GET", "/credits", headers=_headers())
 

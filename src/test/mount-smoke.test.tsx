@@ -406,7 +406,8 @@ it('ProductionDialog — 배송지·결제 내역·충전금을 보여 주고 [�
   await waitFor(() => expect(document.body.textContent ?? '').toContain('대전 유성구 대학로 1'));
   const text = document.body.textContent ?? '';
   for (const s of ['홍길동', '010-1111-2222', '문 앞', '56,900원', '40,370원', '제작 요청 (책 올리기)',
-    '예상 원가', '39,070원', '17,830원']) expect(text).toContain(s);
+    '원가 (충전금 차감)', '39,070원', '17,830원']) expect(text).toContain(s);
+  expect(text).not.toContain('테스트 환경');
   expect(text).not.toContain('충전이 필요합니다');
   expect(text).not.toContain('주문 넣기');
 });
@@ -430,13 +431,13 @@ it('ProductionDialog — 충전금 조회가 실패하면 이유를, 잔액이 �
 it('ProductionDialog — 잔액이 예상 원가보다 적으면 충전 필요액', async () => {
   feedDetail('ok', { credit: { balance: 9070, env: 'live' } });
   await mount(<ProductionDialog adminTicket="x" orderRef="MD261208-Y5M7" onClose={noop} onChanged={noop} />);
-  await waitFor(() => expect(document.body.textContent ?? '').toContain('30,000원 충전이 필요합니다'));
+  await waitFor(() => expect(document.body.textContent ?? '').toContain('30,000원 이상 충전'));
 });
 
-it('ProductionDialog — 운영인데 스위트북 키가 테스트 키면 알린다', async () => {
-  feedDetail('ok', { credit: { balance: 40370, env: 'test' } });
+it('ProductionDialog — 테스트 환경이면 주의 표시', async () => {
+  feedDetail('ok', { env: 'sandbox', credit: { balance: 40370, env: 'test' } });
   await mount(<ProductionDialog adminTicket="x" orderRef="MD261208-Y5M7" onClose={noop} onChanged={noop} />);
-  await waitFor(() => expect(document.body.textContent ?? '').toContain('스위트북 키가 테스트 키입니다'));
+  await waitFor(() => expect(document.body.textContent ?? '').toContain('테스트 환경입니다'));
 });
 
 fourStates('Print (묶음 바구니)', state => {

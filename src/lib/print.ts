@@ -450,7 +450,7 @@ export interface PayLinkOrder {
   paidAt: string | null;
   trackingCarrier: string | null;
   trackingNumber: string | null;
-  /** 책을 올리기 전 예상 원가(가격표 기준, 충전금 차감액) */
+  /** 책을 올리기 전 원가(스위트북 판형 단가로 계산한 충전금 차감액) */
   estimatedCost?: number | null;
   /** BOOKS_READY 일 때 스위트북 견적 */
   creditNeeded?: number | null;

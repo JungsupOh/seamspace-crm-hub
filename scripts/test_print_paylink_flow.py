@@ -122,6 +122,7 @@ def install():
     sweetbook.estimate = estimate
     sweetbook.create_order = create_order
     sweetbook.credits = lambda: {"balance": 40370.0, "env": "live", "currency": "KRW"}
+    sweetbook.book_spec = lambda uid: {"priceBase": 11900.0, "pricePerIncrement": 200.0, "pageMin": 50, "pageIncrement": 2}
 
     def lookup(env, name, digits):
         LOG.append(("lookup", env, name, digits))

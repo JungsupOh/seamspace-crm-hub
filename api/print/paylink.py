@@ -99,9 +99,18 @@ def _credit():
     return {"balance": ordering._as_int(c.get("balance")), "env": c.get("env") or None, "error": None}
 
 
-def _estimated_cost(row):
-    """올리기 전 예상 원가(가격표 기준). 실제는 [제작 요청] 뒤 스위트북 견적."""
-    return pricing.estimate_cost([v.get("pages") for v in (row.get("volumes") or [])])
+def _spec():
+    """스위트북 판형 단가(계정 실제 단가). 실패하면 None — estimate_cost 가 표 값으로 계산한다."""
+    try:
+        return sweetbook.book_spec(pricing.VENDORS["sweetbook"]["spec"])
+    except Exception as e:  # noqa: BLE001
+        print(f"[paylink] 판형 단가 조회 실패: {e}", file=sys.stderr)
+        return None
+
+
+def _estimated_cost(row, spec=None):
+    """책을 올리기 전 원가(충전금 차감액) — 스위트북 판형 단가로 계산. 올린 뒤에는 견적 API 값을 쓴다."""
+    return pricing.estimate_cost([v.get("pages") for v in (row.get("volumes") or [])], spec=spec)
 
 
 def _row_summary(r):
@@ -214,12 +223,14 @@ class handler(BaseHTTPRequestHandler):
     # ── 관리자: 세 단계 목록 ─────────────────────────────
     def _stages(self, body, admin):
         lists = ordering.list_paylink_orders(_env())
-        balance = None
         waiting = []
+        spec = _spec() if lists["waiting"] else None
+        credit = _credit() if lists["waiting"] else None
+        balance = (credit or {}).get("balance")
         for r in lists["waiting"]:
             item = _row_summary(r)
             if r.get("status") != ordering.BOOKS_READY:
-                cost = _estimated_cost(r)
+                cost = _estimated_cost(r, spec)
                 item["estimatedCost"] = cost
                 if cost is not None:
                     item["margin"] = item["totalAmount"] - cost
@@ -227,7 +238,7 @@ class handler(BaseHTTPRequestHandler):
                 est = _estimate(r.get("book_uids") or [])
                 if est:
                     item.update(est)
-                    balance = est["creditBalance"]
+                    balance = est["creditBalance"] if est["creditBalance"] is not None else balance
                     if est["creditNeeded"] is not None:
                         item["margin"] = item["totalAmount"] - est["creditNeeded"]
             waiting.append(item)
@@ -262,7 +273,7 @@ class handler(BaseHTTPRequestHandler):
                 if est["creditNeeded"] is not None:
                     out["margin"] = out["totalAmount"] - est["creditNeeded"]
         else:
-            cost = _estimated_cost(row)
+            cost = _estimated_cost(row, _spec())
             out["estimatedCost"] = cost
             if cost is not None:
                 out["margin"] = out["totalAmount"] - cost

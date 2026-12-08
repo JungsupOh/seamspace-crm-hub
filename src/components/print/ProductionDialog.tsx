@@ -103,7 +103,8 @@ export function ProductionDialog({ adminTicket, orderRef, onClose, onChanged, on
 
   const ready = d?.status === 'BOOKS_READY';
   const balance = d?.credit?.balance ?? d?.creditBalance ?? null;
-  // 우리는 운영인데 스위트북 키가 테스트 키면 주문이 실제로 들어가지 않는다.
+  // 테스트(Sandbox)면 실제로 인쇄되지 않는다 — 그때만 경고한다.
+  const isTest = d != null && (d.env !== 'live' || d.credit?.env === 'test');
   const keyMismatch = d != null && d.credit?.env != null && (d.env === 'live') !== (d.credit.env === 'live');
   const short = ready && d?.creditSufficient === false;
   // 올리기 전: 가격표 기준 예상 원가로 충전이 필요할지 미리 알린다.
@@ -130,8 +131,12 @@ export function ProductionDialog({ adminTicket, orderRef, onClose, onChanged, on
               <span className={`text-[11px] rounded px-1.5 py-0.5 ${ready ? 'bg-sky-50 text-sky-700' : 'bg-rose-50 text-rose-700'}`}>
                 {payStageLabel(d.status)}
               </span>
-              {d.env !== 'live' && <span className="text-[11px] rounded px-1.5 py-0.5 bg-amber-50 text-amber-700">테스트</span>}
             </div>
+            {isTest && (
+              <p className="text-xs rounded-lg px-3 py-2 bg-amber-50 text-amber-800">
+                ⚠️ 테스트 환경입니다 — 주문을 넣어도 실제로 인쇄·배송되지 않고 충전금도 테스트 금액입니다.
+              </p>
+            )}
 
             <section className="rounded-xl border border-border p-3">
               <p className="text-xs font-medium mb-1">받는 분 · 배송지</p>
@@ -164,7 +169,6 @@ export function ProductionDialog({ adminTicket, orderRef, onClose, onChanged, on
               </div>
               <Row k="잔액" v={balance != null ? formatWon(balance) : '확인 못 함'} />
               {d.credit?.error && <p className="text-xs text-rose-600 mb-1">{d.credit.error}</p>}
-              {d.credit?.env && <Row k="스위트북 키" v={d.credit.env === 'live' ? '운영' : '테스트'} />}
               {ready && (
                 <>
                   <Row k="원가 (충전금 차감)" v={d.creditNeeded != null ? formatWon(d.creditNeeded) : '확인 못 함'} />
@@ -175,22 +179,16 @@ export function ProductionDialog({ adminTicket, orderRef, onClose, onChanged, on
               )}
               {!ready && (
                 <>
-                  <Row k="예상 원가 (가격표 기준)" v={estimated != null ? formatWon(estimated) : '-'} />
+                  <Row k="원가 (충전금 차감)" v={estimated != null ? formatWon(estimated) : '확인 못 함'} />
                   {estimated != null && (
-                    <Row k="예상 차익" v={<span className="text-teal-700">{formatWon((d.totalAmount ?? 0) - estimated)}</span>} />
+                    <Row k="차익" v={<span className="text-teal-700">{formatWon((d.totalAmount ?? 0) - estimated)}</span>} />
                   )}
-                  <p className="text-xs text-muted-foreground mt-1">정확한 원가는 [제작 요청]으로 책을 올린 뒤 스위트북이 계산합니다.</p>
                   {likelyShort && (
                     <p className="text-xs text-rose-600 mt-1">
-                      잔액이 예상 원가보다 적습니다 — 약 {formatWon(estimated - (balance ?? 0))} 충전이 필요합니다.
+                      충전금이 모자랍니다 — {formatWon(estimated - (balance ?? 0))} 이상 충전한 뒤 ↻ 로 다시 확인해 주세요.
                     </p>
                   )}
                 </>
-              )}
-              {keyMismatch && (
-                <p className="text-xs text-rose-600 mt-1">
-                  스위트북 키가 {d.credit?.env === 'live' ? '운영' : '테스트'} 키입니다. 이 화면({d.env === 'live' ? '운영' : '테스트'})과 달라 주문이 실제로 들어가지 않을 수 있습니다.
-                </p>
               )}
               {short && (
                 <p className="text-xs text-rose-600 mt-1">
