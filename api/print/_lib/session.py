@@ -194,3 +194,32 @@ def read_paylink(token):
         # 책에 없다는 걸 고객 화면에 알린다.
         "createdAt": int(d.get("c") or 0),
     }
+
+
+# ── 짧은 결제 링크 ───────────────────────────────────
+# 긴 링크는 책 정보 전체를 서명해 담아 수백 자가 됐다. 이제 결제요청 행(print_orders)이
+# 서버에 있으니 링크에는 주문번호와 짧은 서명만 넣는다 — 'MD261208-Y5M7.AbCdEf123456'.
+# 금액·책은 행에서 읽으므로 고객이 바꿀 수 없고, 서명이 있어 주문번호만 알아서는 열 수 없다.
+# 유효기간은 두지 않는다 — 결제요청 상태일 때만 결제되고, 직원이 [취소]로 막는다.
+SHORT_SIG_LEN = 12
+
+
+def _short_sig(ref):
+    return _b64e(hmac.new(_key(), f"pl:{ref}".encode(), hashlib.sha256).digest())[:SHORT_SIG_LEN]
+
+
+def make_short_paylink(ref):
+    return f"{ref}.{_short_sig(ref)}"
+
+
+def is_short_paylink(token):
+    """긴 링크는 '본문.서명' 이고 본문이 base64 json 이라 길다. 짧은 링크는 주문번호로 시작한다."""
+    return isinstance(token, str) and len(token) <= 60 and token.startswith("MD") and "." in token
+
+
+def read_short_paylink(token):
+    """짧은 링크 → 주문번호. 서명이 틀리면 SessionError(400)."""
+    ref, _, sig = (token or "").strip().rpartition(".")
+    if not ref or not sig or not hmac.compare_digest(_short_sig(ref), sig):
+        raise SessionError("결제 링크가 올바르지 않습니다. 받은 링크를 다시 확인해 주세요.", status=400)
+    return ref

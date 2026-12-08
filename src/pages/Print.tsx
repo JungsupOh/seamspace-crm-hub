@@ -539,6 +539,11 @@ export default function Print() {
 
             {/* ── 결제 링크 주문 세 단계 ── 결제요청 / 결제완료(제작대기) / 제작요청완료 */}
             <PayStagesPanel adminTicket={adminTicket} refreshKey={stagesKey} onAuthError={onStagesAuthError} />
+            {!adminTicket && (
+              <p className="text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">
+                결제 링크 주문(결제요청·제작대기)을 보려면 로그아웃 후 다시 로그인해 주세요.
+              </p>
+            )}
 
             {/* ── 3단계: 현황 + 견적 ──────────────────────────────── */}
             {stats && (
@@ -966,7 +971,11 @@ export default function Print() {
                 </div>
                 <div className="flex justify-between">
                   <span className="text-muted-foreground text-xs">유효기간</span>
-                  <span className="text-xs">{new Date(createdLink.expiresAt * 1000).toLocaleString('ko-KR')}까지</span>
+                  <span className="text-xs">
+                    {createdLink.expiresAt > 0
+                      ? `${new Date(createdLink.expiresAt * 1000).toLocaleString('ko-KR')}까지`
+                      : '결제 전까지 (취소하면 막힘)'}
+                  </span>
                 </div>
               </div>
               <Input readOnly value={createdLink.url} onFocus={e => e.target.select()} className="text-xs font-mono" />

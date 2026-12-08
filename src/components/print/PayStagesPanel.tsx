@@ -1,8 +1,8 @@
 // /print 관리자 — 결제 링크 주문 세 단계
 //
 //   결제요청            링크를 보냈고 고객 결제 전. [링크 복사] [취소]
-//   결제완료(제작대기)   고객 결제 끝. 직원이 [제작 요청](스위트북에 책 올리기) →
-//                       충전금 확인·충전 → [주문 넣기]
+//   결제완료(제작대기)   고객 결제 끝. [제작 요청] → 확인 창(ProductionDialog)에서 배송지·결제 내역·
+//                       충전금을 보고 책 올리기 → 충전금 확인·충전 → [주문 넣기]
 //   제작요청완료         스위트북 주문이 들어갔다. 이후 상태는 스위트북 웹훅이 갱신한다
 //
 // 목록은 서버(print_orders)에서 읽는다 — 다른 직원·다른 PC 에서도 같은 목록이 보인다.
@@ -11,11 +11,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import { Copy, Loader2, RefreshCw, Send, Trash2, Upload } from 'lucide-react';
+import { ProductionDialog } from './ProductionDialog';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
-  cancelPayLink, formatWon, listPayLinkStages, payLinkUrl, payStageLabel, prepareProduction,
-  relinkPayLink, submitProduction,
+  cancelPayLink, formatWon, listPayLinkStages, payLinkUrl, payStageLabel, relinkPayLink,
   type PayLinkOrder, type PayLinkStages, type PayStage,
 } from '@/lib/print';
 
@@ -52,6 +52,8 @@ export function PayStagesPanel({ adminTicket, refreshKey = 0, onAuthError }: Pro
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [tab, setTab] = useState<PayStage | null>(null);
+  const [opened, setOpened] = useState<string | null>(null);   // 제작 요청 확인 창
+  const closeDialog = useCallback(() => setOpened(null), []);
 
   const load = useCallback(async () => {
     if (!adminTicket) return;
@@ -104,7 +106,7 @@ export function PayStagesPanel({ adminTicket, refreshKey = 0, onAuthError }: Pro
     try {
       const res = await relinkPayLink(adminTicket, o.orderRef);
       await navigator.clipboard.writeText(payLinkUrl(res.token));
-      toast.success(`링크를 복사했습니다 (${new Date(res.expiresAt * 1000).toLocaleDateString('ko-KR')}까지 유효).`);
+      toast.success('링크를 복사했습니다.');
     } catch (e) {
       toast.error(errMsg(e, '복사하지 못했습니다.'));
     } finally {
@@ -118,17 +120,6 @@ export function PayStagesPanel({ adminTicket, refreshKey = 0, onAuthError }: Pro
     void run(o, () => cancelPayLink(adminTicket, o.orderRef), '결제요청을 취소했습니다.');
   }
 
-  function prepare(o: PayLinkOrder) {
-    if (!adminTicket) return;
-    void run(o, () => prepareProduction(adminTicket, o.orderRef), `${o.names} 책을 스위트북에 올렸습니다. 충전금을 확인하고 주문을 넣어 주세요.`);
-  }
-
-  function submit(o: PayLinkOrder) {
-    if (!adminTicket) return;
-    const cost = o.creditNeeded != null ? ` 충전금에서 원가 ${formatWon(o.creditNeeded)}이 빠집니다.` : '';
-    if (!window.confirm(`${o.names} 제작 주문을 넣을까요?${cost}`)) return;
-    void run(o, () => submitProduction(adminTicket, o.orderRef), `${o.names} 제작 주문을 넣었습니다.`);
-  }
 
   if (!adminTicket || !data) return null;
 
@@ -177,7 +168,7 @@ export function PayStagesPanel({ adminTicket, refreshKey = 0, onAuthError }: Pro
                       </p>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
-                      <button type="button" title="링크 복사 (유효기간 7일 연장)" onClick={() => void copy(o)} disabled={locked}
+                      <button type="button" title="링크 복사" onClick={() => void copy(o)} disabled={locked}
                         className="text-muted-foreground hover:text-foreground disabled:opacity-40">
                         {busy === o.orderRef ? <Loader2 className="h-4 w-4 animate-spin" /> : <Copy className="h-4 w-4" />}
                       </button>
@@ -197,8 +188,8 @@ export function PayStagesPanel({ adminTicket, refreshKey = 0, onAuthError }: Pro
             : (
               <>
                 <p className="text-xs text-muted-foreground">
-                  고객 결제는 끝났습니다. ① 제작 요청으로 스위트북에 책을 올리고 ② 원가만큼 충전금이 있는지 확인·충전한 뒤
-                  ③ 주문 넣기를 눌러 주세요.
+                  고객 결제는 끝났습니다. [제작 요청]을 누르면 배송지·결제 내역·충전금을 확인하는 창이 열립니다 —
+                  ① 책 올리기 ② 원가만큼 충전금 확인·충전 ③ 주문 넣기.
                   {needTotal > 0 && ` 올린 책의 원가 합계 ${formatWon(needTotal)}.`}
                 </p>
                 <div className="rounded-xl border border-border divide-y">
@@ -226,13 +217,13 @@ export function PayStagesPanel({ adminTicket, refreshKey = 0, onAuthError }: Pro
                         </div>
                         <div className="shrink-0">
                           {!ready && (
-                            <Button size="sm" variant="outline" onClick={() => prepare(o)} disabled={locked}>
-                              {busy === o.orderRef ? <Loader2 className="h-4 w-4 animate-spin" /> : <><Upload className="h-4 w-4 mr-1" />제작 요청</>}
+                            <Button size="sm" variant="outline" onClick={() => setOpened(o.orderRef)} disabled={locked}>
+                              <Upload className="h-4 w-4 mr-1" />제작 요청
                             </Button>
                           )}
                           {ready && (
-                            <Button size="sm" onClick={() => submit(o)} disabled={locked || short}>
-                              {busy === o.orderRef ? <Loader2 className="h-4 w-4 animate-spin" /> : <><Send className="h-4 w-4 mr-1" />주문 넣기</>}
+                            <Button size="sm" onClick={() => setOpened(o.orderRef)} disabled={locked}>
+                              <Send className="h-4 w-4 mr-1" />주문 넣기
                             </Button>
                           )}
                         </div>
@@ -267,6 +258,9 @@ export function PayStagesPanel({ adminTicket, refreshKey = 0, onAuthError }: Pro
             )}
         </TabsContent>
       </Tabs>
+
+      <ProductionDialog adminTicket={adminTicket} orderRef={opened} onClose={closeDialog}
+        onChanged={() => void load()} onAuthError={onAuthError} />
     </div>
   );
 }

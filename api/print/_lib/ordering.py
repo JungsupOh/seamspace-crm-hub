@@ -293,3 +293,51 @@ def send_paid_alimtalk(name, phone, product_name):
     except Exception as e:  # noqa: BLE001
         print(f"[alimtalk] {PAID_TEMPLATE} 예외: {e}", file=sys.stderr)
         return False
+
+
+# ── 결제완료 텔레그램 (직원 알림) ─────────────────────────
+def notify_paid_telegram(order_ref, shipping, product_name, amount):
+    """
+    고객 결제 직후 직원에게. notify-telegram 엣지 함수를 서비스롤 키로 부른다(봇 토큰은 그 함수에만).
+    **실패해도 예외를 올리지 않는다** — 결제는 이미 끝났다.
+    """
+    addr = " ".join(x for x in (shipping.get("address1"), shipping.get("address2")) if x)
+    text = (
+        "📚 <b>일기책 결제 완료</b>\n\n"
+        f"🆔 {order_ref}\n"
+        f"👤 {shipping.get('recipientName') or ''} / {shipping.get('recipientPhone') or ''}\n"
+        f"🎁 {product_name}\n"
+        f"💰 {int(amount or 0):,}원\n"
+        + (f"📦 [{shipping.get('postalCode') or ''}] {addr}\n" if addr else "")
+        + "\n👉 /print 결제완료(제작대기)에서 [제작 요청]"
+    )
+    try:
+        base, key = supabase()
+        res = requests.post(
+            f"{base}/functions/v1/notify-telegram",
+            headers={"Authorization": f"Bearer {key}", "apikey": key, "Content-Type": "application/json"},
+            data=json.dumps({"text": text}), timeout=8,
+        )
+        print(f"[telegram] 결제완료 {order_ref} 응답 {res.status_code}: {res.text[:120]}", file=sys.stderr)
+        return res.ok
+    except Exception as e:  # noqa: BLE001
+        print(f"[telegram] 결제완료 {order_ref} 예외: {e}", file=sys.stderr)
+        return False
+
+
+# ── /shop 주문조회 ───────────────────────────────────────
+def lookup_orders(env, name, phone_digits, days=30, limit=20):
+    """받는 분 이름이 같고 연락처 숫자가 같은 최근 주문(print_orders 원본 행)."""
+    base, key = supabase()
+    since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    res = requests.get(
+        f"{base}/rest/v1/print_orders",
+        params={"vendor_env": f"eq.{env}", "recipient_name": f"eq.{name}", "created_at": f"gte.{since}",
+                "select": "*", "order": "created_at.desc", "limit": "100"},
+        headers=_rest_headers(key), timeout=20,
+    )
+    if not res.ok:
+        raise RuntimeError(f"HTTP {res.status_code}: {res.text[:200]}")
+    rows = [r for r in (res.json() or [])
+            if "".join(ch for ch in str(r.get("recipient_phone") or "") if ch.isdigit()) == phone_digits]
+    return rows[:limit]

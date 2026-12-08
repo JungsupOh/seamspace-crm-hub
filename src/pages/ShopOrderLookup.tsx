@@ -6,10 +6,12 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { formatPhone } from '@/lib/utils';
 import { lookupMyOrders, type ShopOrder, type ShopOrderItem } from '@/lib/shop';
+import { lookupPrintOrders } from '@/lib/print';
 
 const STATUS_META: Record<string, { label: string; color: string; bg: string }> = {
   '결제완료': { label: '결제완료', color: 'text-blue-700', bg: 'bg-blue-100' },
   '배송준비': { label: '배송준비', color: 'text-amber-700', bg: 'bg-amber-100' },
+  '제작중':   { label: '제작중', color: 'text-violet-700', bg: 'bg-violet-100' },
   '배송중':   { label: '배송중', color: 'text-teal-700', bg: 'bg-teal-100' },
   '배송완료': { label: '배송완료', color: 'text-emerald-700', bg: 'bg-emerald-100' },
   '취소':     { label: '취소', color: 'text-red-700', bg: 'bg-red-100' },
@@ -32,7 +34,9 @@ export default function ShopOrderLookup() {
     setLoading(true);
     setError('');
     try {
-      const result = await lookupMyOrders(name.trim(), phone);
+      // 스토어 주문(shop_orders)과 일기책 주문(print_orders)을 한 목록으로 — 최근 것부터.
+      const [shop, books] = await Promise.all([lookupMyOrders(name.trim(), phone), lookupPrintOrders(name.trim(), phone)]);
+      const result = [...shop, ...books].sort((a, b) => (b.order.created_at || '').localeCompare(a.order.created_at || ''));
       if (result.length === 0) {
         setError('최근 1개월 내 주문 내역이 없습니다.');
         setOrders(null);
@@ -107,7 +111,7 @@ export default function ShopOrderLookup() {
                     <div className="flex-1 min-w-0">
                       <div className="flex items-center gap-2 mb-0.5">
                         <span className={`text-[11px] font-medium px-2 py-0.5 rounded-full ${meta.bg} ${meta.color}`}>{meta.label}</span>
-                        <span className="text-xs text-muted-foreground">{order.created_at.slice(0, 10)}</span>
+                        <span className="text-xs text-muted-foreground">{(order.created_at || '').slice(0, 10)}</span>
                       </div>
                       <p className="text-sm font-medium truncate">{itemSummary}</p>
                     </div>
@@ -121,7 +125,7 @@ export default function ShopOrderLookup() {
 
                       {/* 상품 */}
                       {items.map(item => (
-                        <div key={item.id} className="flex justify-between py-1">
+                        <div key={`${item.order_id}-${item.id}`} className="flex justify-between py-1">
                           <span className="text-muted-foreground">{item.product_name}{item.option ? ` (${item.option})` : ''} × {item.qty}</span>
                           <span>{item.subtotal.toLocaleString()}원</span>
                         </div>

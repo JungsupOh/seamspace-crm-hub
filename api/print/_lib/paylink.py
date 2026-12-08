@@ -197,3 +197,71 @@ def link_from_row(row):
             "ip": v.get("pdfPath"), "cp": v.get("coverPath"), "ti": v.get("title"), "rf": v.get("ref"),
         })
     return people, int(row.get("product_amount") or 0), int(row.get("shipping_fee") or 0), int(row.get("total_amount") or 0)
+
+
+def _epoch(iso):
+    from datetime import datetime
+    try:
+        return int(datetime.fromisoformat(str(iso).replace("Z", "+00:00")).timestamp())
+    except (TypeError, ValueError):
+        return 0
+
+
+def link_dict_from_row(row):
+    """
+    짧은 링크용 — print_orders 행을 session.read_paylink 와 같은 모양으로.
+    exp 0 = 기한 없음(결제요청 상태일 때만 결제되고, 직원이 취소로 막는다).
+    """
+    people, product, shipping, amount = link_from_row(row)
+    if not people or not all(v.get("ip") and v.get("cp") and v.get("rf") for p in people for v in p["v"]):
+        raise LinkError("결제 링크에 주문할 책이 없습니다.", 400)
+    return {
+        "ref": row["order_ref"], "env": row.get("vendor_env") or "sandbox", "people": people,
+        "productAmount": product, "shippingFee": shipping, "amount": amount,
+        "exp": 0, "createdAt": _epoch(row.get("created_at")),
+    }
+
+
+# ── /shop 주문조회 ─────────────────────────────────────
+# 결제 전(결제요청)·결제 전 취소는 고객 주문이 아니다.
+_LOOKUP_LABEL = {
+    "AWAITING_PRODUCTION": "결제완료", "BOOKS_READY": "결제완료", "ORDERED": "결제완료",
+    "PAID": "제작중", "CONFIRMED": "제작중", "IN_PRODUCTION": "제작중",
+    "PRODUCTION_COMPLETE": "배송준비", "SHIPPED": "배송중", "DELIVERED": "배송완료",
+    "CANCELLED": "취소",
+}
+
+
+def digits(s):
+    return "".join(ch for ch in str(s or "") if ch.isdigit())
+
+
+def lookup_entry(row):
+    """print_orders 행 → /shop/lookup 화면의 {order, items} 한 건. 고객이 볼 값만."""
+    status = row.get("status") or ""
+    if status == "PAYMENT_REQUESTED" or (status == "CANCELLED" and not row.get("vendor_order_uid")):
+        return None
+    ref = row.get("order_ref") or ""
+    items = []
+    for i, v in enumerate(row.get("volumes") or []):
+        who = v.get("name") or ""
+        price = int(v.get("price") or 0)
+        items.append({
+            "id": i + 1, "order_id": ref, "product_id": "diary-book",
+            "product_name": f"마음일기 일기책{f' ({who}님)' if who else ''} {v.get('volume') or i + 1}권",
+            "option": f"{v.get('pages')}쪽" if v.get("pages") else None,
+            "qty": 1, "unit_price": price, "subtotal": price,
+        })
+    return {
+        "order": {
+            "id": 0, "order_id": ref, "created_at": row.get("ordered_at") or row.get("created_at") or "",
+            "status": _LOOKUP_LABEL.get(status, "결제완료"),
+            "zipcode": row.get("postal_code") or "", "address": row.get("address1") or "",
+            "address_detail": row.get("address2") or "", "delivery_memo": row.get("shipping_memo") or "",
+            "subtotal": int(row.get("product_amount") or 0), "shipping_fee": int(row.get("shipping_fee") or 0),
+            "discount": 0, "total_amount": int(row.get("total_amount") or 0),
+            "carrier": row.get("tracking_carrier") or None, "tracking_number": row.get("tracking_number") or None,
+            "shipped_at": row.get("shipped_at") or None, "delivered_at": row.get("delivered_at") or None,
+        },
+        "items": items,
+    }

@@ -254,25 +254,32 @@ Book Print API 의 `PHOTOBOOK_A5_SC`(A5 소프트커버). 50~200p, **2의 배수
 ```
 관리자 /print ── PDF 생성(보관) ── 묶음 ── 결제 링크 생성(action=create)
      서버가 금액 재계산·서명 + print_orders 행  PAYMENT_REQUESTED      ← 결제요청
-고객 /shop/print/pay?t=… ── 내역 확인 ── 배송지 ── 토스 결제
+고객 /shop/print/pay?t=MD261208-XXXX.서명12자 ── 내역 확인 ── 배송지 ── 토스 결제
    └ /shop/print/pay/complete ── action=place
         행이 결제요청인지 → 보관 PDF 가 있는지(없으면 승인 안 함) → 토스 승인
         → 배송지 기록, AWAITING_PRODUCTION  (스위트북 호출 없음)       ← 결제완료(제작대기)
-직원 /print '결제 링크 주문' 패널
-   [제작 요청] action=prepare  보관 PDF → 스위트북 책 (멱등) → BOOKS_READY, 원가·잔액 표시
+        → 알림톡(고객) + 텔레그램(직원)
+직원 /print '결제 링크 주문' 패널 → [제작 요청] 확인 창(action=detail: 배송지·결제·권 구성·충전금)
+   [책 올리기] action=prepare  보관 PDF → 스위트북 책 (멱등) → BOOKS_READY, 원가·잔액 표시
    (충전금이 모자라면 스위트북에서 충전)
    [주문 넣기] action=submit   견적 재확인, 모자라면 주문 안 함(402) → 주문(멱등 키=주문번호)
         → vendor_order_uid·원가 기록, 이후 상태는 웹훅                  ← 제작요청완료
 ```
 
 - 세 단계 목록(action=stages)은 `print_orders` 에서 읽는다 — `volumes` 에 `payLink: true` 표시가 있는
-  행만. 다른 직원·PC 에서도 같다. 결제요청은 [링크 복사](action=relink, 같은 주문번호로 다시 서명·7일 연장)·
+  행만. 다른 직원·PC 에서도 같다. 결제요청은 [링크 복사](action=relink)·
   [취소](action=cancel → CANCELLED, 링크 결제 불가)를 할 수 있다.
+- **링크는 짧다** — `주문번호.서명`(HMAC 12자, `session.make_short_paylink`). 금액·책은 행에서 읽으므로
+  고객이 바꿀 수 없다. 기한은 없고(결제요청 상태일 때만 결제), 직원이 [취소]로 막는다. 예전 긴 링크도 열린다.
 - 행의 `volumes` 에 권마다 보관 PDF 정보(pdfPath·coverPath·title·ref)를 남겨 제작 요청이 행만 보고 책을 만든다.
 - 같은 주문번호가 토스 orderId·스위트북 Idempotency-Key·`print_orders.order_ref` 라 한 링크로 두 번
   결제·주문되지 않고, 상태 갱신은 '그 상태일 때만' 고친다.
 - 고객 화면에는 충전금·스위트북 상태가 나오지 않는다. 실결제가 끝나면 바로 결제완료 알림톡(UH_5411 상품결제완료,
-  /shop 과 같은 템플릿)을 받는 분 번호로 보내고(실패해도 결제는 성공), 제작접수(UM_4108)부터는 [주문 넣기] 뒤 웹훅이 보낸다.
+  /shop 과 같은 템플릿)을 받는 분 번호로 보내고, 직원에게는 notify-telegram 으로 알린다(둘 다 실패해도 결제는 성공).
+  제작접수(UM_4108)부터는 [주문 넣기] 뒤 웹훅이 보낸다.
+- 확인 창의 충전금은 스위트북 `GET /credits`(balance·env). 스위트북 키 환경이 화면과 다르면 경고하고 [주문 넣기]를 막는다.
+- `/shop/lookup` 은 action=lookup(받는 분 이름 + 연락처, 최근 30일)으로 일기책 주문을 함께 보여 준다. 결제 전 행은 빠진다.
+- 관리자 로그인은 localStorage 에 12시간 유지(서버 관리자 표 ADMIN_TTL 과 같다) — 새 탭·새로고침에서 다시 로그인하지 않는다.
 - 결제는 `SWEETBOOK_ENV=live` 일 때만 받는다. Sandbox 링크는 결제 없이 결제완료로 넘어가고,
   환경이 바뀌면 이전 링크는 쓸 수 없다(410).
 - 시험: `scripts/test_print_paylink.py`, `scripts/test_print_paylink_flow.py`

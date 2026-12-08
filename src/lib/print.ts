@@ -7,6 +7,8 @@
 // 같은 계산이 TS와 Python 두 벌로 있으면 언젠가 어긋나고, 어긋나면
 // 견적 금액과 실제 인쇄물이 달라진다.
 
+import type { ShopOrder, ShopOrderItem } from '@/lib/shop';
+
 export interface PrintSession {
   token: string;
   username: string;
@@ -315,22 +317,33 @@ export function placeOrder(params: {
 }
 
 const SESSION_KEY = 'print_session';
+/** 관리자 로그인 유지 시간 — 서버의 관리자 표(ADMIN_TTL 12시간)와 같다. */
+export const SESSION_KEEP_MS = 12 * 60 * 60 * 1000;
 
-export function loadSession(): PrintSession | null {
+// 탭마다 따로인 sessionStorage 에 두면 새 탭·새로고침·텔레그램 링크로 열 때마다 다시 로그인해야 했다.
+// localStorage 에 저장 시각과 함께 두고 12시간이 지나면 버린다.
+export function loadSession(now = Date.now()): PrintSession | null {
   try {
-    const raw = sessionStorage.getItem(SESSION_KEY);
-    return raw ? (JSON.parse(raw) as PrintSession) : null;
+    const raw = localStorage.getItem(SESSION_KEY) ?? sessionStorage.getItem(SESSION_KEY);
+    if (!raw) return null;
+    const { savedAt, ...s } = JSON.parse(raw) as PrintSession & { savedAt?: number };
+    if (typeof savedAt !== 'number' || now - savedAt > SESSION_KEEP_MS) {
+      localStorage.removeItem(SESSION_KEY);
+      return null;
+    }
+    return s as PrintSession;
   } catch {
     return null;
   }
 }
 
-export function saveSession(session: PrintSession | null) {
+export function saveSession(session: PrintSession | null, now = Date.now()) {
   try {
-    if (session) sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
-    else sessionStorage.removeItem(SESSION_KEY);
+    sessionStorage.removeItem(SESSION_KEY);   // 예전 저장 위치
+    if (session) localStorage.setItem(SESSION_KEY, JSON.stringify({ ...session, savedAt: now }));
+    else localStorage.removeItem(SESSION_KEY);
   } catch {
-    // 시크릿 창 등에서 sessionStorage가 막혀 있어도 화면은 계속 동작해야 한다.
+    // 시크릿 창 등에서 저장소가 막혀 있어도 화면은 계속 동작해야 한다.
   }
 }
 
@@ -463,6 +476,24 @@ export function cancelPayLink(adminTicket: string, orderRef: string) {
   return post<{ ok: true }>('paylink', { action: 'cancel', adminTicket, orderRef });
 }
 
+/** 제작 요청 확인 창 — 배송지·결제 내역·권 구성 + 스위트북 충전금(책을 올렸으면 원가) */
+export interface ProductionDetail extends PayLinkOrder {
+  postalCode: string;
+  address1: string;
+  address2: string;
+  memo: string;
+  productAmount: number;
+  shippingFee: number;
+  volumes: { name: string; volume: number | null; from: string | null; to: string | null; pages: number | null; price: number | null }[];
+  env: 'sandbox' | 'live';
+  /** 스위트북 충전금 — env 는 스위트북 키의 환경('live' | 'test'). 조회 실패면 null */
+  credit: { balance: number | null; env: string | null } | null;
+}
+
+export function getProductionDetail(adminTicket: string, orderRef: string) {
+  return post<ProductionDetail>('paylink', { action: 'detail', adminTicket, orderRef });
+}
+
 /** [제작 요청] — 보관 PDF 를 스위트북에 올리고 원가·잔액을 받는다 */
 export function prepareProduction(adminTicket: string, orderRef: string) {
   return post<{ ok: true; orderRef: string; creditNeeded?: number | null; creditBalance?: number | null; creditSufficient?: boolean }>(
@@ -489,5 +520,17 @@ export function payStageLabel(status: string): string {
     case 'DELIVERED': return '배송 완료';
     case 'CANCELLED': return '취소';
     default: return status || '-';
+  }
+}
+
+// ── /shop 주문조회 ─────────────────────────────────────
+// 일기책 주문은 shop_orders 가 아니라 print_orders 에 있다. /shop/lookup 이 함께 보여 준다.
+// 모양은 shop 주문(lookupMyOrders)과 같다 — 화면이 한 목록으로 그린다.
+export async function lookupPrintOrders(name: string, phone: string): Promise<{ order: ShopOrder; items: ShopOrderItem[] }[]> {
+  try {
+    const d = await post<{ orders?: { order: ShopOrder; items: ShopOrderItem[] }[] }>('paylink', { action: 'lookup', name, phone });
+    return Array.isArray(d?.orders) ? d.orders : [];
+  } catch {
+    return [];
   }
 }

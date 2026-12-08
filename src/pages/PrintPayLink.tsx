@@ -287,7 +287,7 @@ export default function PrintPayLink() {
         </div>
         <p className="text-[11px] text-muted-foreground">
           {view.createdAt > 0 && <>{fmtDate(view.createdAt)}까지 쓴 일기로 만든 책입니다. 그 뒤에 쓴 일기는 들어가지 않습니다. </>}
-          이 링크는 {fmtDate(view.expiresAt)}까지 결제할 수 있습니다.
+          {view.expiresAt > 0 && <>이 링크는 {fmtDate(view.expiresAt)}까지 결제할 수 있습니다.</>}
         </p>
       </section>
 

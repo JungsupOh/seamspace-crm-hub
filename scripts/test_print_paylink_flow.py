@@ -9,7 +9,10 @@
   · 운영(live)에서 결제 없이 결제완료가 될 수 없다.
   · 직원 [제작 요청] = 보관 PDF → 스위트북 책(BOOKS_READY). [주문 넣기] = 충전금이 모자라면
     주문하지 않고, 충분하면 주문(멱등 키 = 주문번호) → 제작요청완료.
-  · [링크 다시 복사] 는 같은 주문번호·같은 금액.
+  · 링크는 짧다(주문번호.서명) — 내용은 행에서 읽는다. 서명이 틀리면 열리지 않는다. 옛 긴 링크도 열린다.
+  · [링크 다시 복사] 는 같은 링크.
+  · 결제 직후 알림톡 1건 + 직원 텔레그램 1건 (실패해도 결제는 성공).
+  · 제작 요청 확인 창(detail) = 배송지·결제·권 구성 + 충전금. /shop 주문조회(lookup) = 이름+연락처 둘 다 맞아야.
 
 reportlab 이 필요하다(bookbuild 가 렌더러를 import 한다).
 """
@@ -23,6 +26,8 @@ ROOT = os.path.join(HERE, "..", "api", "print")
 sys.path.insert(0, ROOT)
 os.environ["PRINT_SESSION_SECRET"] = "test-secret-for-unit-test"
 os.environ["PRINT_ADMIN_USERNAMES"] = "boss"
+os.environ["SUPABASE_URL"] = "https://db.example"
+os.environ["SUPABASE_SERVICE_ROLE_KEY"] = "service-key"
 
 from _lib import bookbuild, ordering, paylink, session, storage, sweetbook  # noqa: E402
 
@@ -44,6 +49,7 @@ def check(label, got, want):
 # ── 가짜 세상 ─────────────────────────────────────────
 DB = {}          # order_ref -> row
 ALIM = []        # 보낸 알림톡 본문
+TG = []          # 보낸 텔레그램 본문
 LOG = []
 WORLD = {"env": "live", "files": True, "credit": True, "publish_ok": True}
 
@@ -78,12 +84,18 @@ def install():
     ordering.list_paylink_orders = lists
     ordering.new_order_ref = lambda: "MD261208-TEST"
     storage.exists = lambda p: WORLD["files"]
-    ALIM.clear()
+    ALIM.clear(); TG.clear()
 
     class Res:
         def __init__(self, ok): self.ok, self.status_code, self.text = ok, 200 if ok else 500, ""
 
-    def post(url, json=None, timeout=None):
+    def post(url, json=None, timeout=None, data=None, headers=None):
+        if "notify-telegram" in url:
+            import json as _j
+            TG.append(_j.loads(data)["text"])
+            if WORLD.get("tg_fail"):
+                raise RuntimeError("텔레그램 실패")
+            return Res(True)
         ALIM.append(json)
         if WORLD.get("alim_fail"):
             raise RuntimeError("iptime 연결 실패")
@@ -109,6 +121,13 @@ def install():
     bookbuild.publish_held = publish
     sweetbook.estimate = estimate
     sweetbook.create_order = create_order
+    sweetbook.credits = lambda: {"balance": 40370.0, "env": "live", "currency": "KRW"}
+
+    def lookup(env, name, digits):
+        LOG.append(("lookup", env, name, digits))
+        return [r for r in DB.values() if r["vendor_env"] == env and r["recipient_name"] == name
+                and paylink.digits(r["recipient_phone"]) == digits]
+    ordering.lookup_orders = lookup
 
 
 def call(action, **body):
@@ -137,8 +156,8 @@ SHIP = {"recipientName": "홍", "recipientPhone": "010-1111-2222", "postalCode":
 
 
 def fresh():
-    DB.clear(); LOG.clear(); ALIM.clear()
-    WORLD.update(env="live", files=True, credit=True, publish_ok=True, alim_fail=False)
+    DB.clear(); LOG.clear(); ALIM.clear(); TG.clear()
+    WORLD.update(env="live", files=True, credit=True, publish_ok=True, alim_fail=False, tg_fail=False)
     r = call("create", adminTicket=ADMIN, people=PEOPLE)
     return r["body"]
 
@@ -152,12 +171,22 @@ check("관리자 표 없으면 401", call("create", people=PEOPLE)["status"], 40
 amount = made["totalAmount"]
 PAY = {"paymentKey": "pk", "orderId": "MD261208-TEST", "amount": amount}
 
+print("\n짧은 링크")
+check("주문번호.서명 (짧다)", (made["token"].startswith("MD261208-TEST."), len(made["token"]) <= 30), (True, True))
+v = call("view", t=made["token"])
+check("링크 열기", (v["status"], v["body"]["totalAmount"], v["body"]["paid"]), (200, amount, False))
+check("권 구성은 행에서", v["body"]["people"][0]["volumes"][0]["pages"], 60)
+check("아이디·PDF 경로는 고객 화면에 없음", "a/1_inner.pdf" in str(v["body"]) or '"a"' in str(v["body"]), False)
+check("서명 틀리면 400", call("view", t="MD261208-TEST.AAAAAAAAAAAA")["status"], 400)
+check("주문번호만으로는 400", call("view", t="MD261208-TEST")["status"], 400)
+check("없는 주문번호 404", call("view", t=session.make_short_paylink("MD261208-NONE"))["status"], 404)
+row = DB["MD261208-TEST"]
+old = session.make_paylink("MD261208-TEST", "live", *paylink.link_from_row(row))
+check("옛 긴 링크도 열림", call("view", t=old)["status"], 200)
+
 print("\n링크 다시 복사")
 r = call("relink", adminTicket=ADMIN, orderRef="MD261208-TEST")
-link = session.read_paylink(r["body"]["token"])
-check("같은 주문번호", link["ref"], "MD261208-TEST")
-check("같은 금액", link["amount"], amount)
-check("같은 보관 PDF", paylink.held_volumes(link)[0]["path"], "a/1_inner.pdf")
+check("같은 링크", r["body"]["token"], made["token"])
 
 print("\n고객 결제 → 결제완료(제작대기)")
 r = call("place", t=made["token"], shipping=SHIP, **PAY)
@@ -168,12 +197,15 @@ check("승인은 링크 주문번호·금액", [x for x in LOG if x[0] == "confi
 check("스위트북 호출 없음", sweetbook_calls(), [])
 check("고객 화면: 결제됨", call("view", t=made["token"])["body"]["paid"], True)
 check("결제완료 알림톡 1건", len(ALIM), 1)
+check("직원 텔레그램 1건", len(TG), 1)
+check("텔레그램: 주문번호·받는 분·금액·주소",
+      all(x in TG[0] for x in ("MD261208-TEST", "홍 / 010-1111-2222", f"{amount:,}원", "대전")), True)
 check("알림톡: 템플릿·받는 분·연락처", (ALIM[0]["tpl_code"], ALIM[0]["name"], ALIM[0]["phone"]),
       ("UH_5411", "홍", "010-1111-2222"))
 check("알림톡: 상품명", ALIM[0]["product_name"], "마음일기 일기책 (가님)")
 r = call("place", t=made["token"], shipping=SHIP, **PAY)
 check("두 번째 결제는 409", r["status"], 409)
-check("두 번째 결제엔 알림톡 없음", len(ALIM), 1)
+check("두 번째 결제엔 알림톡·텔레그램 없음", (len(ALIM), len(TG)), (1, 1))
 check("다시 승인하지 않는다", len([x for x in LOG if x[0] == "confirm"]), 1)
 
 print("\n결제 막는 경우")
@@ -196,8 +228,17 @@ print("\n직원: [제작 요청] → [주문 넣기]")
 made = fresh()
 call("place", t=made["token"], shipping=SHIP, **PAY)
 check("BOOKS_READY 전엔 주문 넣기 불가", call("submit", adminTicket=ADMIN, orderRef="MD261208-TEST")["status"], 409)
+d = call("detail", adminTicket=ADMIN, orderRef="MD261208-TEST")
+check("확인 창: 배송지·결제금액", (d["status"], d["body"]["address1"], d["body"]["recipientPhone"], d["body"]["totalAmount"]),
+      (200, "대전", "010-1111-2222", amount))
+check("확인 창: 충전금·환경", d["body"]["credit"], {"balance": 40370, "env": "live"})
+check("확인 창: 권 구성", d["body"]["volumes"][0]["pages"], 60)
+check("확인 창: 올리기 전엔 견적 없음", "creditNeeded" in d["body"], False)
+check("확인 창은 관리자만", call("detail", orderRef="MD261208-TEST")["status"], 401)
 r = call("prepare", adminTicket=ADMIN, orderRef="MD261208-TEST")
 check("제작 요청 성공", r["status"], 200)
+d = call("detail", adminTicket=ADMIN, orderRef="MD261208-TEST")
+check("확인 창: 올린 뒤엔 원가·차익", (d["body"]["creditNeeded"], d["body"]["margin"]), (15400, amount - 15400))
 check("BOOKS_READY", DB["MD261208-TEST"]["status"], "BOOKS_READY")
 check("책 번호 기록", DB["MD261208-TEST"]["book_uids"], ["bk-PRINT-a-1"])
 check("원가·잔액 돌려줌", (r["body"]["creditNeeded"], r["body"]["creditSufficient"]), (15400, True))
@@ -233,13 +274,34 @@ print("\n알림톡 실패")
 made = fresh(); WORLD["alim_fail"] = True
 r = call("place", t=made["token"], shipping=SHIP, **PAY)
 check("알림톡이 실패해도 결제는 성공", (r["status"], DB["MD261208-TEST"]["status"]), (200, "AWAITING_PRODUCTION"))
+made = fresh(); WORLD["tg_fail"] = True
+r = call("place", t=made["token"], shipping=SHIP, **PAY)
+check("텔레그램이 실패해도 결제는 성공", (r["status"], DB["MD261208-TEST"]["status"]), (200, "AWAITING_PRODUCTION"))
+
+print("\n/shop 주문조회")
+made = fresh()
+lk = lambda **b: call("lookup", **b)
+check("결제 전은 안 보임", lk(name="홍", phone="01011112222")["body"]["orders"], [])
+call("place", t=made["token"], shipping=SHIP, **PAY)
+r = lk(name="홍", phone="010 1111 2222")
+check("이름+번호 맞으면 1건", len(r["body"]["orders"]), 1)
+o = r["body"]["orders"][0]
+check("주문번호·상태·금액", (o["order"]["order_id"], o["order"]["status"], o["order"]["total_amount"]),
+      ("MD261208-TEST", "결제완료", amount))
+check("품목: 일기책 1권", (o["items"][0]["product_name"], o["items"][0]["qty"]), ("마음일기 일기책 (가님) 1권", 1))
+check("아이디·PDF 경로 없음", "a/1_inner.pdf" in str(o), False)
+check("번호가 다르면 0건", lk(name="홍", phone="01099998888")["body"]["orders"], [])
+check("이름이 다르면 0건", lk(name="김", phone="01011112222")["body"]["orders"], [])
+check("번호가 짧으면 400", lk(name="홍", phone="0101")["status"], 400)
+DB["MD261208-TEST"]["status"] = "SHIPPED"
+check("스위트북 배송중 → 배송중", lk(name="홍", phone="01011112222")["body"]["orders"][0]["order"]["status"], "배송중")
 
 print("\n테스트(Sandbox)")
-DB.clear(); LOG.clear(); ALIM.clear(); WORLD.update(env="sandbox", files=True, alim_fail=False)
+DB.clear(); LOG.clear(); ALIM.clear(); TG.clear(); WORLD.update(env="sandbox", files=True, alim_fail=False)
 made = call("create", adminTicket=ADMIN, people=PEOPLE)["body"]
 check("결제 없이 결제완료", call("place", t=made["token"], shipping=SHIP)["status"], 200)
 check("승인 없음", [x for x in LOG if x[0] == "confirm"], [])
-check("Sandbox 는 알림톡 안 보냄", ALIM, [])
+check("Sandbox 는 알림톡·텔레그램 안 보냄", (ALIM, TG), ([], []))
 WORLD["env"] = "live"
 check("Sandbox 링크를 운영에서 열면 410", call("view", t=made["token"])["status"], 410)
 

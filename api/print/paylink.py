@@ -16,16 +16,18 @@ POST /api/print/paylink — 결제 링크와 그 뒤의 제작 단계
   제작요청완료     (스위트북 상태)        직원 [주문 넣기] — 충전금에서 원가가 빠지고 제작 시작
 
 고객 동작
-  action=view   {t}                    고객 화면 내용 (+ paid)
+  action=view   {t}                    고객 화면 내용 (+ paid). t 는 짧은 링크(주문번호.서명) 또는 옛 긴 링크
+  action=lookup {name, phone}          /shop 주문조회 — 받는 분 이름+연락처, 최근 30일
   action=place  {t, shipping, paymentKey?, orderId?, amount?}
                 행이 결제요청 상태인지 → 보관 PDF 가 있는지 → 토스 승인 → 결제완료로 갱신
-                → 결제완료 알림톡(UH_5411, 실패해도 결제는 성공).
+                → 결제완료 알림톡(UH_5411) + 직원 텔레그램 (둘 다 실패해도 결제는 성공).
                 **스위트북은 부르지 않는다.** 파일이 없거나 취소된 링크면 승인하지 않는다(돈 안 받음).
 
 관리자 동작 (adminTicket — 로그인 때 받은 서명 표)
   action=create   {people[]}        링크 만들기. 금액은 서버가 페이지 수로 다시 매겨 서명 + 결제요청 행
   action=stages   {}                세 단계 목록 + 충전금 잔액
-  action=relink   {orderRef}        결제요청 링크를 같은 주문번호로 다시 서명(유효기간 7일 연장)
+  action=detail   {orderRef}        제작 요청 확인 창 — 배송지·결제 내역·권 구성 + 충전금(+ 책을 올렸으면 견적)
+  action=relink   {orderRef}        결제요청 링크 다시 받기(짧은 링크 — 주문번호가 같으니 늘 같은 링크)
   action=cancel   {orderRef}        결제요청 취소(결제 전만)
   action=prepare  {orderRef}        [제작 요청] 보관 PDF → 스위트북 책 생성·업로드·최종화(멱등) → 견적
   action=submit   {orderRef}        [주문 넣기] 견적 재확인, 충전금이 모자라면 주문하지 않고 알린다
@@ -53,7 +55,15 @@ def _env():
 
 
 def _load(token):
-    link = session.read_paylink(token)
+    """링크 → 링크 내용. 짧은 링크(주문번호.서명)는 print_orders 행에서, 옛 긴 링크는 서명된 본문에서."""
+    if session.is_short_paylink(token):
+        ref = session.read_short_paylink(token)
+        row = ordering.find_order(ref)
+        if not row:
+            raise paylink.LinkError("결제 링크를 찾지 못했습니다. 담당자에게 문의해 주세요.", 404)
+        link = paylink.link_dict_from_row(row)
+    else:
+        link = session.read_paylink(token)
     if link["env"] != _env():
         # Sandbox 에서 만든 링크는 운영에서 쓸 수 없다(반대도 마찬가지).
         raise paylink.LinkError("이 링크는 더 이상 쓸 수 없습니다. 담당자에게 새 링크를 요청해 주세요.", 410)
@@ -72,6 +82,16 @@ def _estimate(uids):
         "creditBalance": ordering._as_int(est.get("creditBalance")),
         "creditSufficient": est.get("creditSufficient") is not False,
     }
+
+
+def _credit():
+    """스위트북 충전금 — {balance, env('live'|'test')}. 실패하면 None."""
+    try:
+        c = sweetbook.credits() or {}
+    except sweetbook.SweetbookError as e:
+        print(f"[paylink] 충전금 조회 실패: {e}", file=sys.stderr)
+        return None
+    return {"balance": ordering._as_int(c.get("balance")), "env": c.get("env") or None}
 
 
 def _row_summary(r):
@@ -106,9 +126,12 @@ class handler(BaseHTTPRequestHandler):
                 return self._view(body)
             if action == "place":
                 return self._place(body)
+            if action == "lookup":
+                return self._lookup(body)
             admin_actions = {
                 "create": self._create, "stages": self._stages, "relink": self._relink,
                 "cancel": self._cancel, "prepare": self._prepare, "submit": self._submit,
+                "detail": self._detail,
             }
             if action in admin_actions:
                 admin = self._admin(body)
@@ -158,18 +181,18 @@ class handler(BaseHTTPRequestHandler):
         ordering.create_request(ref, paylink.order_context(link), sweetbook.is_live())
         print(f"[paylink] 결제요청 ref={ref} by={admin} people={len(people)} books={books} amount={amount}",
               file=sys.stderr)
+        # 고객에게 보내는 건 짧은 링크 — 내용은 방금 만든 행에서 읽는다.
         return send_json(self, {
-            "token": token, "orderRef": ref, "env": _env(),
-            "totalAmount": amount, "expiresAt": link["exp"],
+            "token": session.make_short_paylink(ref), "orderRef": ref, "env": _env(),
+            "totalAmount": amount, "expiresAt": 0,
             "people": [p["n"] for p in people], "books": books,
         })
 
     def _relink(self, body, admin):
         row = self._row(body, (ordering.REQUESTED,))
-        people, product, shipping, amount = paylink.link_from_row(row)
-        token = session.make_paylink(row["order_ref"], _env(), people, product, shipping, amount)
-        return send_json(self, {"token": token, "orderRef": row["order_ref"],
-                                "expiresAt": session.read_paylink(token)["exp"]})
+        paylink.link_dict_from_row(row)   # 행에 책 정보가 온전한지 — 고객이 열 수 없는 링크를 주지 않게
+        return send_json(self, {"token": session.make_short_paylink(row["order_ref"]),
+                                "orderRef": row["order_ref"], "expiresAt": 0})
 
     def _cancel(self, body, admin):
         row = self._row(body, (ordering.REQUESTED,))
@@ -200,6 +223,30 @@ class handler(BaseHTTPRequestHandler):
             "waiting": waiting,
             "done": [_row_summary(r) for r in lists["done"]],
         })
+
+    # ── 관리자: 제작 요청 확인 창 ─────────────────────────
+    def _detail(self, body, admin):
+        row = self._row(body, ordering.WAITING_STATUSES)
+        out = _row_summary(row)
+        out.update({
+            "postalCode": row.get("postal_code") or "", "address1": row.get("address1") or "",
+            "address2": row.get("address2") or "", "memo": row.get("shipping_memo") or "",
+            "productAmount": int(row.get("product_amount") or 0), "shippingFee": int(row.get("shipping_fee") or 0),
+            "volumes": [
+                {"name": v.get("name") or "", "volume": v.get("volume"), "from": v.get("from"), "to": v.get("to"),
+                 "pages": v.get("pages"), "price": v.get("price")}
+                for v in (row.get("volumes") or [])
+            ],
+            "env": _env(),
+            "credit": _credit(),
+        })
+        if row.get("status") == ordering.BOOKS_READY:
+            est = _estimate(row.get("book_uids") or [])
+            if est:
+                out.update(est)
+                if est["creditNeeded"] is not None:
+                    out["margin"] = out["totalAmount"] - est["creditNeeded"]
+        return send_json(self, out)
 
     # ── 관리자: [제작 요청] — 보관 PDF 를 스위트북에 올린다 ──
     def _prepare(self, body, admin):
@@ -333,13 +380,27 @@ class handler(BaseHTTPRequestHandler):
         view = paylink.public_view(link)
         if payment is not None:
             # 실제 결제가 됐을 때만 — 테스트(Sandbox) 주문엔 보내지 않는다.
-            ordering.send_paid_alimtalk(
-                shipping.get("recipientName"), shipping.get("recipientPhone"),
-                ordering.book_product_name([p["name"] for p in view["people"]],
-                                           sum(len(p.get("volumes") or []) for p in view["people"])),
-            )
+            product_name = ordering.book_product_name(
+                [p["name"] for p in view["people"]], sum(len(p.get("volumes") or []) for p in view["people"]))
+            ordering.send_paid_alimtalk(shipping.get("recipientName"), shipping.get("recipientPhone"), product_name)
+            ordering.notify_paid_telegram(ref, shipping, product_name, link["amount"])
         return send_json(self, {
             "ok": True, "orderRef": ref, "saved": True, "paid": payment is not None,
             "people": view["people"], "totalAmount": link["amount"],
             "receiptUrl": (payment or {}).get("receiptUrl"),
         })
+
+    # ── 고객: /shop 주문조회 ─────────────────────────────
+    def _lookup(self, body):
+        """받는 분 이름 + 연락처가 둘 다 맞는 최근 30일 일기책 주문(shop-lookup-orders 와 같은 조건)."""
+        name = str(body.get("name") or "").strip()
+        phone = paylink.digits(body.get("phone"))
+        if not name or len(name) > 50 or not (9 <= len(phone) <= 15):
+            return send_json(self, {"error": "이름과 연락처를 입력해 주세요."}, 400)
+        try:
+            rows = ordering.lookup_orders(_env(), name, phone)
+        except Exception as e:  # noqa: BLE001
+            print(f"[paylink] 주문조회 실패: {e}", file=sys.stderr)
+            return send_json(self, {"orders": []})
+        orders = [e for e in (paylink.lookup_entry(r) for r in rows) if e]
+        return send_json(self, {"orders": orders})

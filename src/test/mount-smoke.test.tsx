@@ -375,9 +375,59 @@ it('PayStagesPanel — 할 일이 있으면 제작대기 탭부터 열고 단계
   expect(renderCrash(), `렌더 예외:\n${renderCrash()}`).toBeNull();
 });
 
+// 제작 요청 확인 창 — 배송지·결제 내역·충전금. 칸이 빠진 응답에도 터지지 않아야 한다.
+import { ProductionDialog } from '../components/print/ProductionDialog';
+
+function feedDetail(state: 'pending' | 'empty' | 'failed' | 'ok', over: Record<string, unknown> = {}) {
+  const okBody = {
+    orderRef: 'MD261208-Y5M7', status: 'AWAITING_PRODUCTION', names: '이서연·박지후', books: 2, totalAmount: 56900,
+    recipientName: '홍길동', recipientPhone: '010-1111-2222', paidAt: '2026-12-08T05:44:00Z',
+    postalCode: '34000', address1: '대전 유성구 대학로 1', address2: '101호', memo: '문 앞',
+    productAmount: 53900, shippingFee: 3000, env: 'live', credit: { balance: 40370, env: 'live' },
+    volumes: [{ name: '이서연', volume: 1, pages: 50, price: 27500 }, { name: '박지후', volume: 1, pages: 60, price: 26400 }],
+    ...over,
+  };
+  vi.stubGlobal('fetch', vi.fn(() => {
+    if (state === 'pending') return PENDING();
+    if (state === 'failed') return Promise.resolve({ ok: false, status: 409, json: async () => ({ error: '이미 다음 단계로 넘어간 주문입니다.' }) });
+    if (state === 'empty') return Promise.resolve({ ok: true, status: 200, json: async () => ({}) });
+    return Promise.resolve({ ok: true, status: 200, json: async () => okBody });
+  }));
+}
+
+const noop = () => {};
+fourStates('ProductionDialog (제작 요청 확인)', state => feedDetail(state),
+  () => <ProductionDialog adminTicket="x" orderRef="MD261208-Y5M7" onClose={noop} onChanged={noop} />,
+  { allowEmptyDom: true });   // Dialog 는 body 포털에 그린다
+
+it('ProductionDialog — 배송지·결제 내역·충전금을 보여 주고 [제작 요청] 버튼', async () => {
+  feedDetail('ok');
+  await mount(<ProductionDialog adminTicket="x" orderRef="MD261208-Y5M7" onClose={noop} onChanged={noop} />);
+  await waitFor(() => expect(document.body.textContent ?? '').toContain('대전 유성구 대학로 1'));
+  const text = document.body.textContent ?? '';
+  for (const s of ['홍길동', '010-1111-2222', '문 앞', '56,900원', '40,370원', '제작 요청 (책 올리기)']) expect(text).toContain(s);
+  expect(text).not.toContain('주문 넣기');
+});
+
+it('ProductionDialog — 책을 올렸고 충전금이 모자라면 경고하고 [주문 넣기]를 막는다', async () => {
+  feedDetail('ok', { status: 'BOOKS_READY', creditNeeded: 36210, creditBalance: 1000, creditSufficient: false,
+    credit: { balance: 1000, env: 'live' } });
+  await mount(<ProductionDialog adminTicket="x" orderRef="MD261208-Y5M7" onClose={noop} onChanged={noop} />);
+  await waitFor(() => expect(document.body.textContent ?? '').toContain('충전금이 모자랍니다'));
+  expect(document.body.textContent ?? '').toContain('36,210원');
+  const btn = screen.getByRole('button', { name: /주문 넣기/ });
+  expect((btn as HTMLButtonElement).disabled).toBe(true);
+});
+
+it('ProductionDialog — 운영인데 스위트북 키가 테스트 키면 알린다', async () => {
+  feedDetail('ok', { credit: { balance: 40370, env: 'test' } });
+  await mount(<ProductionDialog adminTicket="x" orderRef="MD261208-Y5M7" onClose={noop} onChanged={noop} />);
+  await waitFor(() => expect(document.body.textContent ?? '').toContain('스위트북 키가 테스트 키입니다'));
+});
+
 fourStates('Print (묶음 바구니)', state => {
   localStorage.clear();
-  sessionStorage.setItem('print_session', JSON.stringify({ token: 't', username: 'admin', name: '관리자', adminTicket: 'x' }));
+  localStorage.setItem('print_session', JSON.stringify({ token: 't', username: 'admin', name: '관리자', adminTicket: 'x', savedAt: Date.now() }));
   if (state === 'empty') localStorage.setItem('print_bundle', '[]');
   else if (state === 'failed') localStorage.setItem('print_bundle', '{깨진 값');
   else if (state === 'ok') {
@@ -434,3 +484,53 @@ fourStates('PrintPayLinkComplete (결제 후)', state => {
     }));
   }
 }, () => <PrintPayLinkComplete />);
+
+// ───────────────────────── /shop 주문조회 ─────────────────────────
+// 스토어 주문과 일기책 주문(print_orders)을 한 목록으로. 한쪽이 실패해도 다른 쪽은 보인다.
+import ShopOrderLookup from '../pages/ShopOrderLookup';
+
+function feedLookup(state: 'pending' | 'empty' | 'failed' | 'ok') {
+  const book = { order: { id: 0, order_id: 'MD261208-Y5M7', created_at: '2026-12-08T05:44:00Z', status: '결제완료',
+    zipcode: '34000', address: '대전', subtotal: 53900, shipping_fee: 3000, discount: 0, total_amount: 56900 },
+  items: [{ id: 1, order_id: 'MD261208-Y5M7', product_id: 'diary-book', product_name: '마음일기 일기책 (이서연님) 1권',
+    qty: 1, unit_price: 27500, subtotal: 27500 }] };
+  const shop = { order: { id: 9, order_id: 'SH1', created_at: '2026-12-01T00:00:00Z', status: '배송중',
+    zipcode: '1', address: '서울', subtotal: 10000, shipping_fee: 0, discount: 0, total_amount: 10000 },
+  items: [{ id: 3, order_id: 'SH1', product_id: 'p', product_name: '보드게임', qty: 1, unit_price: 10000, subtotal: 10000 }] };
+  vi.stubGlobal('fetch', vi.fn((url: string) => {
+    const isBook = String(url).includes('/api/print/paylink');
+    if (state === 'pending') return PENDING();
+    if (state === 'failed') return Promise.resolve({ ok: false, status: 500, json: async () => ({ error: 'x' }) });
+    if (state === 'empty') return Promise.resolve({ ok: true, status: 200, json: async () => ({}) });
+    return Promise.resolve({ ok: true, status: 200, json: async () => ({ orders: [isBook ? book : shop] }) });
+  }));
+}
+
+async function lookupAs(state: 'pending' | 'empty' | 'failed' | 'ok') {
+  feedLookup(state);
+  const c = await mount(<ShopOrderLookup />);
+  fireEvent.change(screen.getByPlaceholderText('홍길동'), { target: { value: '홍길동' } });
+  fireEvent.change(screen.getByPlaceholderText('010-0000-0000'), { target: { value: '01011112222' } });
+  fireEvent.click(screen.getByRole('button', { name: /조회하기/ }));
+  return c;
+}
+
+describe('ShopOrderLookup (일기책 주문 포함)', () => {
+  for (const state of ['pending', 'empty', 'failed', 'ok'] as const) {
+    it(`${state} — 조회해도 터지지 않는다`, async () => {
+      await lookupAs(state);
+      if (state === 'empty' || state === 'failed') {
+        await waitFor(() => expect(document.body.textContent ?? '').toContain('주문 내역이 없습니다'));
+      }
+      expect(renderCrash(), `렌더 예외:\n${renderCrash()}`).toBeNull();
+    });
+  }
+
+  it('스토어 주문과 일기책 주문이 최근 것부터 함께 보인다', async () => {
+    const c = await lookupAs('ok');
+    await waitFor(() => expect(c.textContent ?? '').toContain('2건의 주문'));
+    const text = c.textContent ?? '';
+    expect(text.indexOf('마음일기 일기책')).toBeLessThan(text.indexOf('보드게임'));
+    expect(text).toContain('56,900원');
+  });
+});
