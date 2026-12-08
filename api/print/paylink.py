@@ -46,7 +46,7 @@ from http.server import BaseHTTPRequestHandler
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from _lib import bookbuild, mdiary, ordering, paylink, session, storage, sweetbook
+from _lib import bookbuild, mdiary, ordering, paylink, pricing, session, storage, sweetbook
 from _lib.http import read_json, send_json
 
 
@@ -85,13 +85,23 @@ def _estimate(uids):
 
 
 def _credit():
-    """스위트북 충전금 — {balance, env('live'|'test')}. 실패하면 None."""
+    """스위트북 충전금 — {balance, env('live'|'test'), error}. 실패하면 balance None + 이유."""
     try:
         c = sweetbook.credits() or {}
     except sweetbook.SweetbookError as e:
         print(f"[paylink] 충전금 조회 실패: {e}", file=sys.stderr)
-        return None
-    return {"balance": ordering._as_int(c.get("balance")), "env": c.get("env") or None}
+        if "환경 불일치" in str(e):
+            want = "운영(live)" if sweetbook.is_live() else "테스트(sandbox)"
+            msg = f"스위트북 API 키가 {want} 키가 아닙니다. Vercel 의 SWEETBOOK_API_KEY 를 {want} 키로 바꿔야 합니다."
+        else:
+            msg = f"스위트북에 연결하지 못했습니다 — {e}"
+        return {"balance": None, "env": None, "error": msg}
+    return {"balance": ordering._as_int(c.get("balance")), "env": c.get("env") or None, "error": None}
+
+
+def _estimated_cost(row):
+    """올리기 전 예상 원가(가격표 기준). 실제는 [제작 요청] 뒤 스위트북 견적."""
+    return pricing.estimate_cost([v.get("pages") for v in (row.get("volumes") or [])])
 
 
 def _row_summary(r):
@@ -208,6 +218,11 @@ class handler(BaseHTTPRequestHandler):
         waiting = []
         for r in lists["waiting"]:
             item = _row_summary(r)
+            if r.get("status") != ordering.BOOKS_READY:
+                cost = _estimated_cost(r)
+                item["estimatedCost"] = cost
+                if cost is not None:
+                    item["margin"] = item["totalAmount"] - cost
             if r.get("status") == ordering.BOOKS_READY:
                 est = _estimate(r.get("book_uids") or [])
                 if est:
@@ -246,6 +261,11 @@ class handler(BaseHTTPRequestHandler):
                 out.update(est)
                 if est["creditNeeded"] is not None:
                     out["margin"] = out["totalAmount"] - est["creditNeeded"]
+        else:
+            cost = _estimated_cost(row)
+            out["estimatedCost"] = cost
+            if cost is not None:
+                out["margin"] = out["totalAmount"] - cost
         return send_json(self, out)
 
     # ── 관리자: [제작 요청] — 보관 PDF 를 스위트북에 올린다 ──

@@ -383,7 +383,7 @@ function feedDetail(state: 'pending' | 'empty' | 'failed' | 'ok', over: Record<s
     orderRef: 'MD261208-Y5M7', status: 'AWAITING_PRODUCTION', names: '이서연·박지후', books: 2, totalAmount: 56900,
     recipientName: '홍길동', recipientPhone: '010-1111-2222', paidAt: '2026-12-08T05:44:00Z',
     postalCode: '34000', address1: '대전 유성구 대학로 1', address2: '101호', memo: '문 앞',
-    productAmount: 53900, shippingFee: 3000, env: 'live', credit: { balance: 40370, env: 'live' },
+    productAmount: 53900, shippingFee: 3000, env: 'live', credit: { balance: 40370, env: 'live' }, estimatedCost: 39070,
     volumes: [{ name: '이서연', volume: 1, pages: 50, price: 27500 }, { name: '박지후', volume: 1, pages: 60, price: 26400 }],
     ...over,
   };
@@ -405,7 +405,9 @@ it('ProductionDialog — 배송지·결제 내역·충전금을 보여 주고 [�
   await mount(<ProductionDialog adminTicket="x" orderRef="MD261208-Y5M7" onClose={noop} onChanged={noop} />);
   await waitFor(() => expect(document.body.textContent ?? '').toContain('대전 유성구 대학로 1'));
   const text = document.body.textContent ?? '';
-  for (const s of ['홍길동', '010-1111-2222', '문 앞', '56,900원', '40,370원', '제작 요청 (책 올리기)']) expect(text).toContain(s);
+  for (const s of ['홍길동', '010-1111-2222', '문 앞', '56,900원', '40,370원', '제작 요청 (책 올리기)',
+    '예상 원가', '39,070원', '17,830원']) expect(text).toContain(s);
+  expect(text).not.toContain('충전이 필요합니다');
   expect(text).not.toContain('주문 넣기');
 });
 
@@ -417,6 +419,18 @@ it('ProductionDialog — 책을 올렸고 충전금이 모자라면 경고하고
   expect(document.body.textContent ?? '').toContain('36,210원');
   const btn = screen.getByRole('button', { name: /주문 넣기/ });
   expect((btn as HTMLButtonElement).disabled).toBe(true);
+});
+
+it('ProductionDialog — 충전금 조회가 실패하면 이유를, 잔액이 예상 원가보다 적으면 충전 필요액을 보여 준다', async () => {
+  feedDetail('ok', { credit: { balance: null, env: null, error: '스위트북 API 키가 운영(live) 키가 아닙니다.' } });
+  await mount(<ProductionDialog adminTicket="x" orderRef="MD261208-Y5M7" onClose={noop} onChanged={noop} />);
+  await waitFor(() => expect(document.body.textContent ?? '').toContain('운영(live) 키가 아닙니다'));
+});
+
+it('ProductionDialog — 잔액이 예상 원가보다 적으면 충전 필요액', async () => {
+  feedDetail('ok', { credit: { balance: 9070, env: 'live' } });
+  await mount(<ProductionDialog adminTicket="x" orderRef="MD261208-Y5M7" onClose={noop} onChanged={noop} />);
+  await waitFor(() => expect(document.body.textContent ?? '').toContain('30,000원 충전이 필요합니다'));
 });
 
 it('ProductionDialog — 운영인데 스위트북 키가 테스트 키면 알린다', async () => {

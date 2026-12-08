@@ -450,6 +450,8 @@ export interface PayLinkOrder {
   paidAt: string | null;
   trackingCarrier: string | null;
   trackingNumber: string | null;
+  /** 책을 올리기 전 예상 원가(가격표 기준, 충전금 차감액) */
+  estimatedCost?: number | null;
   /** BOOKS_READY 일 때 스위트북 견적 */
   creditNeeded?: number | null;
   creditBalance?: number | null;
@@ -487,7 +489,7 @@ export interface ProductionDetail extends PayLinkOrder {
   volumes: { name: string; volume: number | null; from: string | null; to: string | null; pages: number | null; price: number | null }[];
   env: 'sandbox' | 'live';
   /** 스위트북 충전금 — env 는 스위트북 키의 환경('live' | 'test'). 조회 실패면 null */
-  credit: { balance: number | null; env: string | null } | null;
+  credit: { balance: number | null; env: string | null; error?: string | null } | null;
 }
 
 export function getProductionDetail(adminTicket: string, orderRef: string) {

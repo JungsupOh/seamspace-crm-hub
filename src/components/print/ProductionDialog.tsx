@@ -106,6 +106,9 @@ export function ProductionDialog({ adminTicket, orderRef, onClose, onChanged, on
   // 우리는 운영인데 스위트북 키가 테스트 키면 주문이 실제로 들어가지 않는다.
   const keyMismatch = d != null && d.credit?.env != null && (d.env === 'live') !== (d.credit.env === 'live');
   const short = ready && d?.creditSufficient === false;
+  // 올리기 전: 가격표 기준 예상 원가로 충전이 필요할지 미리 알린다.
+  const estimated = !ready ? d?.estimatedCost ?? null : null;
+  const likelyShort = estimated != null && balance != null && balance < estimated;
   const locked = busy !== null || loading;
 
   return (
@@ -160,6 +163,7 @@ export function ProductionDialog({ adminTicket, orderRef, onClose, onChanged, on
                 </button>
               </div>
               <Row k="잔액" v={balance != null ? formatWon(balance) : '확인 못 함'} />
+              {d.credit?.error && <p className="text-xs text-rose-600 mb-1">{d.credit.error}</p>}
               {d.credit?.env && <Row k="스위트북 키" v={d.credit.env === 'live' ? '운영' : '테스트'} />}
               {ready && (
                 <>
@@ -170,7 +174,18 @@ export function ProductionDialog({ adminTicket, orderRef, onClose, onChanged, on
                 </>
               )}
               {!ready && (
-                <p className="text-xs text-muted-foreground mt-1">원가는 [제작 요청]으로 책을 올린 뒤 스위트북이 계산합니다.</p>
+                <>
+                  <Row k="예상 원가 (가격표 기준)" v={estimated != null ? formatWon(estimated) : '-'} />
+                  {estimated != null && (
+                    <Row k="예상 차익" v={<span className="text-teal-700">{formatWon((d.totalAmount ?? 0) - estimated)}</span>} />
+                  )}
+                  <p className="text-xs text-muted-foreground mt-1">정확한 원가는 [제작 요청]으로 책을 올린 뒤 스위트북이 계산합니다.</p>
+                  {likelyShort && (
+                    <p className="text-xs text-rose-600 mt-1">
+                      잔액이 예상 원가보다 적습니다 — 약 {formatWon(estimated - (balance ?? 0))} 충전이 필요합니다.
+                    </p>
+                  )}
+                </>
               )}
               {keyMismatch && (
                 <p className="text-xs text-rose-600 mt-1">

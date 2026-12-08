@@ -474,6 +474,17 @@ if FAIL:
         print(f"  ... 외 {len(FAIL) - 20}건")
     sys.exit(1)
 
+# 예상 원가 — 스위트북 견적 실측(2026-10)과 같아야 한다: 50p 16,080 / 120p 23,780
+for pages, want in (([50], 16080), ([120], 23780)):
+    got = pricing.estimate_cost(pages)
+    check(got == want, f"예상 원가 {pages} = {got} (스위트북 실측 {want})")
+check(pricing.estimate_cost([40]) is None, "범위 밖 페이지는 예상 원가 없음")
+check(pricing.estimate_cost([]) is None, "책이 없으면 예상 원가 없음")
+check(pricing.estimate_cost([60], "ddukddak") is None, "뚝딱샵은 원가표 없음")
+if FAIL:
+    print(f"✗ {len(FAIL)}건 실패", FAIL[-5:])
+    sys.exit(1)
+
 print("✓ 전부 통과 (업체 2종 × 무작위 1,500케이스 + 완전탐색 대조)")
 for key in VENDORS:
     v = pricing.VENDORS[key]

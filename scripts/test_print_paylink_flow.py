@@ -29,7 +29,7 @@ os.environ["PRINT_ADMIN_USERNAMES"] = "boss"
 os.environ["SUPABASE_URL"] = "https://db.example"
 os.environ["SUPABASE_SERVICE_ROLE_KEY"] = "service-key"
 
-from _lib import bookbuild, ordering, paylink, session, storage, sweetbook  # noqa: E402
+from _lib import bookbuild, ordering, paylink, pricing, session, storage, sweetbook  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("paylink_endpoint", os.path.join(ROOT, "paylink.py"))
 ep = importlib.util.module_from_spec(spec)
@@ -231,7 +231,16 @@ check("BOOKS_READY 전엔 주문 넣기 불가", call("submit", adminTicket=ADMI
 d = call("detail", adminTicket=ADMIN, orderRef="MD261208-TEST")
 check("확인 창: 배송지·결제금액", (d["status"], d["body"]["address1"], d["body"]["recipientPhone"], d["body"]["totalAmount"]),
       (200, "대전", "010-1111-2222", amount))
-check("확인 창: 충전금·환경", d["body"]["credit"], {"balance": 40370, "env": "live"})
+check("확인 창: 충전금·환경", d["body"]["credit"], {"balance": 40370, "env": "live", "error": None})
+check("확인 창: 올리기 전 예상 원가(가격표)", (d["body"]["estimatedCost"], d["body"]["margin"]),
+      (pricing.estimate_cost([60]), amount - pricing.estimate_cost([60])))
+_orig = sweetbook.credits
+def _mismatch():
+    raise sweetbook.SweetbookError("스위트북 요청 실패 — Forbidden: 환경 불일치: 호출 도메인과 API Key의 환경", status=403)
+sweetbook.credits = _mismatch
+d2 = call("detail", adminTicket=ADMIN, orderRef="MD261208-TEST")["body"]["credit"]
+check("키 환경이 다르면 이유를 알려 줌", (d2["balance"], "운영(live) 키가 아닙니다" in (d2["error"] or "")), (None, True))
+sweetbook.credits = _orig
 check("확인 창: 권 구성", d["body"]["volumes"][0]["pages"], 60)
 check("확인 창: 올리기 전엔 견적 없음", "creditNeeded" in d["body"], False)
 check("확인 창은 관리자만", call("detail", orderRef="MD261208-TEST")["status"], 401)

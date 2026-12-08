@@ -38,11 +38,12 @@ function errMsg(e: unknown, fallback: string) {
 }
 
 /** 판매가 · 원가 · 차익 한 줄 */
-function Money({ o, cost }: { o: PayLinkOrder; cost: number | null | undefined }) {
+function Money({ o, cost, estimated = false }: { o: PayLinkOrder; cost: number | null | undefined; estimated?: boolean }) {
+  const pre = estimated ? '예상 ' : '';
   return (
     <span className="tabular">
       판매 {formatWon(o.totalAmount)}
-      {cost != null && <> · 원가 {formatWon(cost)} · <span className="text-teal-700">차익 {formatWon(o.totalAmount - cost)}</span></>}
+      {cost != null && <> · {pre}원가 {formatWon(cost)} · <span className="text-teal-700">{pre}차익 {formatWon(o.totalAmount - cost)}</span></>}
     </span>
   );
 }
@@ -208,7 +209,9 @@ export function PayStagesPanel({ adminTicket, refreshKey = 0, onAuthError }: Pro
                           <p className="text-xs text-muted-foreground">
                             받는 분 {o.recipientName || '-'} · {o.books}권 · {shortDate(o.paidAt)} 결제
                           </p>
-                          <p className="text-xs text-muted-foreground"><Money o={o} cost={o.creditNeeded} /></p>
+                          <p className="text-xs text-muted-foreground">
+                            {ready ? <Money o={o} cost={o.creditNeeded} /> : <Money o={o} cost={o.estimatedCost} estimated />}
+                          </p>
                           {short && (
                             <p className="text-xs text-rose-600">
                               충전금이 모자랍니다 — 원가 {formatWon(o.creditNeeded ?? 0)} / 잔액 {formatWon(o.creditBalance ?? 0)}. 충전 후 다시 불러오세요.

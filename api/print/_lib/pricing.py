@@ -93,6 +93,10 @@ VENDORS = {
         "block_supply": 1000,          # 10p당 — 스위트북 원가와 동일
         # 스위트북 배송비는 박스당 3,000원이고 A5 는 150권/박스라 분권해도 한 박스다.
         "shipping_fee": 3000,
+        # 스위트북 원가(공급가) — 견적 API 실측(2026-10): 50p 11,900 / 120p 18,900, 배송 2,727.
+        # 충전금 차감액 = (상품 + 배송) × 1.1 을 10원 단위 버림 (50p → 16,080, 120p → 23,780).
+        "cost_base_supply": 11900,
+        "cost_shipping_supply": 2727,
     },
 }
 
@@ -242,6 +246,22 @@ def price_for(pages, vendor=DEFAULT_VENDOR, first=True):
     base = v["base_supply"] if first else v["extra_base_supply"]
     blocks = math.ceil((pages - v["page_min"]) / v["block_pages"])
     return _vat(base + blocks * v["block_supply"])
+
+
+def estimate_cost(pages_list, vendor="sweetbook"):
+    """
+    책을 스위트북에 올리기 전에 보는 **예상 원가**(충전금 차감액, VAT 포함). 가격표 기준이라
+    실제 값은 책을 올린 뒤 스위트북 견적(paidCreditAmount)이 정한다. 계산할 수 없으면 None.
+    """
+    v = VENDORS[resolve_vendor(vendor)]
+    if "cost_base_supply" not in v or not pages_list:
+        return None
+    supply = v["cost_shipping_supply"]
+    for pages in pages_list:
+        if not pages or not (v["page_min"] <= int(pages) <= v["page_max"]):
+            return None
+        supply += v["cost_base_supply"] + math.ceil((int(pages) - v["page_min"]) / v["block_pages"]) * v["block_supply"]
+    return _vat(supply) // 10 * 10
 
 
 def shipping_fee(vendor=DEFAULT_VENDOR):
