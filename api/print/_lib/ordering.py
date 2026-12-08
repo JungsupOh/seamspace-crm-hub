@@ -201,8 +201,8 @@ def create_request(order_ref, ctx, live):
 def mark_paid(order_ref, shipping, paid_at=None):
     """고객 결제 완료 — 배송지·결제 시각을 넣고 제작대기로. 결제요청 상태일 때만."""
     return _patch(order_ref, {
-        "recipient_name": shipping.get("recipientName", ""),
-        "recipient_phone": shipping.get("recipientPhone", ""),
+        "recipient_name": (shipping.get("recipientName") or "").strip(),
+        "recipient_phone": (shipping.get("recipientPhone") or "").strip(),
         "postal_code": shipping.get("postalCode"),
         "address1": shipping.get("address1"),
         "address2": shipping.get("address2") or None,
@@ -327,17 +327,30 @@ def notify_paid_telegram(order_ref, shipping, product_name, amount):
 
 # ── /shop 주문조회 ───────────────────────────────────────
 def lookup_orders(env, name, phone_digits, days=30, limit=20):
-    """받는 분 이름이 같고 연락처 숫자가 같은 최근 주문(print_orders 원본 행)."""
+    """
+    받는 분 이름이 같고 연락처 숫자가 같은 최근 주문(print_orders 원본 행).
+
+    이름·번호는 DB 에서 eq 로 거르지 않는다 — 고객이 입력한 그대로 저장돼 앞뒤 공백·띄어쓰기·
+    하이픈 유무가 제각각이다(첫 실주문이 eq 로 안 잡혔다). 최근 행을 받아 정규화해 비교한다.
+    """
     base, key = supabase()
     since = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
     res = requests.get(
         f"{base}/rest/v1/print_orders",
-        params={"vendor_env": f"eq.{env}", "recipient_name": f"eq.{name}", "created_at": f"gte.{since}",
-                "select": "*", "order": "created_at.desc", "limit": "100"},
+        params={"vendor_env": f"eq.{env}", "created_at": f"gte.{since}",
+                "select": "*", "order": "created_at.desc", "limit": "1000"},
         headers=_rest_headers(key), timeout=20,
     )
     if not res.ok:
         raise RuntimeError(f"HTTP {res.status_code}: {res.text[:200]}")
-    rows = [r for r in (res.json() or [])
-            if "".join(ch for ch in str(r.get("recipient_phone") or "") if ch.isdigit()) == phone_digits]
-    return rows[:limit]
+    rows = res.json() or []
+    want = _norm_name(name)
+    out = [r for r in rows
+           if _norm_name(r.get("recipient_name")) == want
+           and "".join(ch for ch in str(r.get("recipient_phone") or "") if ch.isdigit()) == phone_digits]
+    print(f"[paylink] 주문조회 최근 {len(rows)}행 중 {len(out)}건 일치", file=sys.stderr)
+    return out[:limit]
+
+
+def _norm_name(s):
+    return "".join(str(s or "").split())

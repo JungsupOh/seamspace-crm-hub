@@ -60,6 +60,28 @@ check("다 채우면 통과", require_shipping(
     {"recipientName": "홍길동", "recipientPhone": "010-0000-0000",
      "postalCode": "34141", "address1": "대전시 유성구"}), [])
 
+print("\n/shop 주문조회 — 입력한 그대로 저장된 이름·번호")
+os.environ.setdefault("SUPABASE_URL", "https://db.example")
+os.environ.setdefault("SUPABASE_SERVICE_ROLE_KEY", "k")
+from _lib import ordering  # noqa: E402
+
+
+class _Rows:
+    ok = True
+
+    def json(self):
+        return [
+            {"order_ref": "A", "recipient_name": "테바소프트 ", "recipient_phone": "010-5546-9026"},
+            {"order_ref": "B", "recipient_name": "테바 소프트", "recipient_phone": "01055469026"},
+            {"order_ref": "C", "recipient_name": "테바소프트", "recipient_phone": "010-1111-2222"},
+            {"order_ref": "D", "recipient_name": "다른사람", "recipient_phone": "010-5546-9026"},
+        ]
+
+
+ordering.requests.get = lambda *a, **k: _Rows()
+check("공백·하이픈이 달라도 이름+번호가 맞으면 찾는다",
+      [r["order_ref"] for r in ordering.lookup_orders("live", "테바소프트", "01055469026")], ["A", "B"])
+
 print()
 if FAILS:
     print(f"✗ {len(FAILS)}건 실패: {', '.join(FAILS)}")
