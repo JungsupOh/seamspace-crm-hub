@@ -3,16 +3,16 @@
 // 결제완료(제작대기) 주문을 스위트북에 넘기기 전에 한 화면에서 확인한다.
 //   ① 받는 분·연락처·주소·메모, 결제 금액·일시, 권 구성
 //   ② 스위트북 충전금 잔액 (스위트북 키가 운영/테스트 중 무엇인지도)
-//   ③ [제작 요청] 책 올리기 → 원가·잔액·차익 확인 → (모자라면 충전 후 [다시 확인]) → [주문 넣기]
+//   ③ 원가(판형 단가)·잔액·차익 확인 → [제작 주문 넣기] 한 번으로 책 올리기 + 주문 (충전금이 모자라면 막힘)
 // 버튼을 누를 때마다 서버에서 다시 읽는다 — 다른 직원이 먼저 처리했으면 409 로 알려 준다.
 
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { Loader2, RefreshCw, Send, Upload } from 'lucide-react';
+import { Loader2, RefreshCw, Send } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import {
-  formatWon, getProductionDetail, payStageLabel, prepareProduction, submitProduction,
+  formatWon, getProductionDetail, payStageLabel, produceOrder,
   type ProductionDetail,
 } from '@/lib/print';
 
@@ -44,7 +44,7 @@ function Row({ k, v }: { k: string; v: React.ReactNode }) {
 export function ProductionDialog({ adminTicket, orderRef, onClose, onChanged, onAuthError }: Props) {
   const [d, setD] = useState<ProductionDetail | null>(null);
   const [loading, setLoading] = useState(false);
-  const [busy, setBusy] = useState<'prepare' | 'submit' | null>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
   const load = useCallback(async () => {
@@ -67,37 +67,24 @@ export function ProductionDialog({ adminTicket, orderRef, onClose, onChanged, on
     void load();
   }, [load]);
 
-  async function prepare() {
+  // [제작 주문 넣기] — 책 올리기 + 주문을 한 번에. 누르면 스위트북 충전금에서 원가가 바로 빠진다.
+  async function produce() {
     if (!adminTicket || !d) return;
-    setBusy('prepare');
+    const c = d.creditNeeded ?? d.estimatedCost ?? null;
+    const cost = c != null ? `스위트북 충전금에서 원가 ${formatWon(c)}이 바로 빠지고 인쇄가 시작됩니다.\n` : '';
+    if (!window.confirm(`${d.names} 제작 주문을 넣을까요?\n${cost}받는 분: ${d.recipientName} / ${d.address1} ${d.address2}`)) return;
+    setBusy(true);
     try {
-      await prepareProduction(adminTicket, d.orderRef);
-      toast.success('스위트북에 책을 올렸습니다. 원가와 충전금을 확인하고 주문을 넣어 주세요.');
-      onChanged();
-      await load();
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : '제작 요청에 실패했습니다.', { duration: 15000 });
-      await load();
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  async function submit() {
-    if (!adminTicket || !d) return;
-    const cost = d.creditNeeded != null ? `충전금에서 원가 ${formatWon(d.creditNeeded)}이 빠집니다.\n` : '';
-    if (!window.confirm(`${d.names} 제작 주문을 넣을까요?\n${cost}받는 분: ${d.recipientName} / ${d.address1}`)) return;
-    setBusy('submit');
-    try {
-      await submitProduction(adminTicket, d.orderRef);
+      await produceOrder(adminTicket, d.orderRef);
       toast.success(`${d.names} 제작 주문을 넣었습니다.`);
       onChanged();
       onClose();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : '주문을 넣지 못했습니다.', { duration: 15000 });
+      onChanged();
       await load();
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
   }
 
@@ -110,7 +97,7 @@ export function ProductionDialog({ adminTicket, orderRef, onClose, onChanged, on
   // 올리기 전: 가격표 기준 예상 원가로 충전이 필요할지 미리 알린다.
   const estimated = !ready ? d?.estimatedCost ?? null : null;
   const likelyShort = estimated != null && balance != null && balance < estimated;
-  const locked = busy !== null || loading;
+  const locked = busy || loading;
 
   return (
     <Dialog open={orderRef !== null} onOpenChange={o => { if (!o && !busy) onClose(); }}>
@@ -200,22 +187,17 @@ export function ProductionDialog({ adminTicket, orderRef, onClose, onChanged, on
             {error && <p className="text-xs text-destructive">{error}</p>}
 
             <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={onClose} disabled={busy !== null}>닫기</Button>
-              {!ready && (
-                <Button onClick={() => void prepare()} disabled={locked}>
-                  {busy === 'prepare' ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Upload className="h-4 w-4 mr-1" />}
-                  제작 요청 (책 올리기)
-                </Button>
-              )}
-              {ready && (
-                <Button onClick={() => void submit()} disabled={locked || short || keyMismatch}>
-                  {busy === 'submit' ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Send className="h-4 w-4 mr-1" />}
-                  주문 넣기
-                </Button>
-              )}
+              <Button variant="outline" onClick={onClose} disabled={busy}>닫기</Button>
+              <Button onClick={() => void produce()} disabled={locked || short || likelyShort || keyMismatch}>
+                {busy ? <Loader2 className="h-4 w-4 mr-1 animate-spin" /> : <Send className="h-4 w-4 mr-1" />}
+                제작 주문 넣기
+              </Button>
             </div>
-            {busy === 'prepare' && (
-              <p className="text-[11px] text-muted-foreground text-right">PDF 를 스위트북에 올리는 중입니다 (권당 수십 초).</p>
+            {busy && (
+              <p className="text-[11px] text-muted-foreground text-right">스위트북에 책을 올리고 주문하는 중입니다 (1~2분). 창을 닫지 마세요.</p>
+            )}
+            {!busy && (
+              <p className="text-[11px] text-muted-foreground text-right">누르면 스위트북에 주문이 들어가고 충전금에서 원가가 바로 빠집니다.</p>
             )}
           </div>
         )}

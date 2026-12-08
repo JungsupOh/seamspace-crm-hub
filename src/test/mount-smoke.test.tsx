@@ -369,7 +369,7 @@ it('PayStagesPanel — 할 일이 있으면 제작대기 탭부터 열고 단계
   expect(text).toContain('결제요청 1');
   expect(text).toContain('제작요청완료 1');
   expect(text).toContain('제작 요청');          // MD2 — 아직 스위트북에 안 올림
-  expect(text).toContain('주문 넣기');          // MD3 — 올림
+  expect(text).toContain('책 올림');            // MD3 — 올림
   expect(text).toContain('충전금이 모자랍니다'); // MD3 — 잔액 부족
   expect(text).toContain('차익');
   expect(renderCrash(), `렌더 예외:\n${renderCrash()}`).toBeNull();
@@ -405,11 +405,10 @@ it('ProductionDialog — 배송지·결제 내역·충전금을 보여 주고 [�
   await mount(<ProductionDialog adminTicket="x" orderRef="MD261208-Y5M7" onClose={noop} onChanged={noop} />);
   await waitFor(() => expect(document.body.textContent ?? '').toContain('대전 유성구 대학로 1'));
   const text = document.body.textContent ?? '';
-  for (const s of ['홍길동', '010-1111-2222', '문 앞', '56,900원', '40,370원', '제작 요청 (책 올리기)',
+  for (const s of ['홍길동', '010-1111-2222', '문 앞', '56,900원', '40,370원', '제작 주문 넣기',
     '원가 (충전금 차감)', '39,070원', '17,830원']) expect(text).toContain(s);
   expect(text).not.toContain('테스트 환경');
   expect(text).not.toContain('충전이 필요합니다');
-  expect(text).not.toContain('주문 넣기');
 });
 
 it('ProductionDialog — 책을 올렸고 충전금이 모자라면 경고하고 [주문 넣기]를 막는다', async () => {
@@ -418,7 +417,7 @@ it('ProductionDialog — 책을 올렸고 충전금이 모자라면 경고하고
   await mount(<ProductionDialog adminTicket="x" orderRef="MD261208-Y5M7" onClose={noop} onChanged={noop} />);
   await waitFor(() => expect(document.body.textContent ?? '').toContain('충전금이 모자랍니다'));
   expect(document.body.textContent ?? '').toContain('36,210원');
-  const btn = screen.getByRole('button', { name: /주문 넣기/ });
+  const btn = screen.getByRole('button', { name: /제작 주문 넣기/ });
   expect((btn as HTMLButtonElement).disabled).toBe(true);
 });
 
@@ -432,6 +431,7 @@ it('ProductionDialog — 잔액이 예상 원가보다 적으면 충전 필요�
   feedDetail('ok', { credit: { balance: 9070, env: 'live' } });
   await mount(<ProductionDialog adminTicket="x" orderRef="MD261208-Y5M7" onClose={noop} onChanged={noop} />);
   await waitFor(() => expect(document.body.textContent ?? '').toContain('30,000원 이상 충전'));
+  expect((screen.getByRole('button', { name: /제작 주문 넣기/ }) as HTMLButtonElement).disabled).toBe(true);
 });
 
 it('ProductionDialog — 테스트 환경이면 주의 표시', async () => {

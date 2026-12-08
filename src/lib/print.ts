@@ -496,6 +496,11 @@ export function getProductionDetail(adminTicket: string, orderRef: string) {
   return post<ProductionDetail>('paylink', { action: 'detail', adminTicket, orderRef });
 }
 
+/** [제작 주문 넣기] — 책 올리기 + 주문 한 번에. 충전금에서 원가가 바로 빠진다. 모자라면 오류(402, 책은 올려 둠) */
+export function produceOrder(adminTicket: string, orderRef: string) {
+  return post<{ ok: true; orderRef: string; saved: boolean; cost?: number | null }>('paylink', { action: 'produce', adminTicket, orderRef });
+}
+
 /** [제작 요청] — 보관 PDF 를 스위트북에 올리고 원가·잔액을 받는다 */
 export function prepareProduction(adminTicket: string, orderRef: string) {
   return post<{ ok: true; orderRef: string; creditNeeded?: number | null; creditBalance?: number | null; creditSufficient?: boolean }>(

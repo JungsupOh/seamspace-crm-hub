@@ -273,6 +273,22 @@ st = call("stages", adminTicket=ADMIN)["body"]
 check("단계 목록: 제작요청완료 1건·제작대기 0건", (len(st["done"]), len(st["waiting"])), (1, 0))
 check("다시 누르면 409 (이미 넘어감)", call("submit", adminTicket=ADMIN, orderRef="MD261208-TEST")["status"], 409)
 
+print("\n[제작 주문 넣기] — 올리기 + 주문 한 번에")
+made = fresh()
+call("place", t=made["token"], shipping=SHIP, **PAY)
+r = call("produce", adminTicket=ADMIN, orderRef="MD261208-TEST")
+check("한 번에 성공", (r["status"], r["body"].get("saved")), (200, True))
+check("올리고 → 견적 → 주문 순서", [x[0] for x in sweetbook_calls()], ["publish", "estimate", "order"])
+check("제작요청완료", DB["MD261208-TEST"]["vendor_order_uid"], "o1")
+made = fresh(); WORLD["credit"] = False
+call("place", t=made["token"], shipping=SHIP, **PAY)
+r = call("produce", adminTicket=ADMIN, orderRef="MD261208-TEST")
+check("충전금 부족 → 402, 주문 안 함", (r["status"], [x for x in LOG if x[0] == "order"]), (402, []))
+check("책은 올려 둠", DB["MD261208-TEST"]["status"], "BOOKS_READY")
+WORLD["credit"] = True; LOG.clear()
+r = call("produce", adminTicket=ADMIN, orderRef="MD261208-TEST")
+check("충전 후 다시 누르면 주문만 (다시 안 올림)", (r["status"], [x[0] for x in sweetbook_calls()]), (200, ["estimate", "order"]))
+
 print("\n제작 요청 실패")
 made = fresh()
 call("place", t=made["token"], shipping=SHIP, **PAY)

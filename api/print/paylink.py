@@ -31,6 +31,7 @@ POST /api/print/paylink — 결제 링크와 그 뒤의 제작 단계
   action=cancel   {orderRef}        결제요청 취소(결제 전만)
   action=prepare  {orderRef}        [제작 요청] 보관 PDF → 스위트북 책 생성·업로드·최종화(멱등) → 견적
   action=submit   {orderRef}        [주문 넣기] 견적 재확인, 충전금이 모자라면 주문하지 않고 알린다
+  action=produce  {orderRef}        [제작 주문 넣기] prepare + submit 한 번에 (확인 창이 쓰는 버튼)
 
 **한 번만 결제·주문된다.** 주문번호(orderRef)를 토스 orderId·스위트북 주문 Idempotency-Key·
 print_orders.order_ref 에 똑같이 쓰고, 상태 갱신은 '그 상태일 때만' 고친다(ordering._patch).
@@ -150,7 +151,7 @@ class handler(BaseHTTPRequestHandler):
             admin_actions = {
                 "create": self._create, "stages": self._stages, "relink": self._relink,
                 "cancel": self._cancel, "prepare": self._prepare, "submit": self._submit,
-                "detail": self._detail,
+                "detail": self._detail, "produce": self._produce,
             }
             if action in admin_actions:
                 admin = self._admin(body)
@@ -280,34 +281,32 @@ class handler(BaseHTTPRequestHandler):
         return send_json(self, out)
 
     # ── 관리자: [제작 요청] — 보관 PDF 를 스위트북에 올린다 ──
-    def _prepare(self, body, admin):
-        row = self._row(body, ordering.WAITING_STATUSES)
+    def _upload(self, row, admin):
+        """보관 PDF → 스위트북 책(멱등) → BOOKS_READY. 책 번호 목록. 실패하면 RuntimeError."""
         held = paylink.held_from_row(row)
-        # 권마다 내려받기·업로드라 순서대로 하면 여러 권일 때 60초 상한에 걸린다. 나란히 올린다.
+        # 권마다 내려받기·업로드라 순서대로 하면 여러 권일 때 오래 걸린다. 나란히 올린다.
         try:
             with ThreadPoolExecutor(max_workers=min(4, len(held))) as pool:
                 uids = list(pool.map(bookbuild.publish_held, held))   # 순서 유지
         except Exception as e:  # noqa: BLE001
             print(f"[paylink] 제작 요청 실패 ref={row['order_ref']}: {e}", file=sys.stderr)
-            return send_json(self, {"error": f"스위트북에 책을 올리지 못했습니다 — {e}"}, 502)
+            raise RuntimeError(f"스위트북에 책을 올리지 못했습니다 — {e}")
         ordering.mark_books_ready(row["order_ref"], uids)
         print(f"[paylink] 제작 요청 ref={row['order_ref']} by={admin} books={len(uids)}", file=sys.stderr)
-        return send_json(self, {"ok": True, "orderRef": row["order_ref"], **(_estimate(uids) or {})})
+        return uids
 
-    # ── 관리자: [주문 넣기] — 충전금에서 원가가 빠진다 ────
-    def _submit(self, body, admin):
-        row = self._row(body, (ordering.BOOKS_READY,))
+    def _order(self, row, uids, admin):
+        """견적 재확인 → 충전금이 충분하면 주문(멱등 키=주문번호). (응답 본문, 상태 코드)."""
         ref = row["order_ref"]
-        uids = row.get("book_uids") or []
         est = _estimate(uids)
         if est is None:
-            return send_json(self, {"error": "스위트북 견적을 확인하지 못했습니다. 잠시 뒤 다시 눌러 주세요."}, 502)
+            return {"error": "스위트북 견적을 확인하지 못했습니다. 잠시 뒤 다시 눌러 주세요."}, 502
         if not est["creditSufficient"]:
-            return send_json(self, {
+            return {
                 "error": f"충전금이 모자랍니다 — 원가 {est['creditNeeded'] or 0:,}원 / 잔액 {est['creditBalance'] or 0:,}원. "
-                         "충전 후 다시 눌러 주세요.",
+                         "충전 후 다시 눌러 주세요. (책은 올려 두었습니다)",
                 **est,
-            }, 402)
+            }, 402
         shipping = {
             "recipientName": row.get("recipient_name") or "", "recipientPhone": row.get("recipient_phone") or "",
             "postalCode": row.get("postal_code") or "", "address1": row.get("address1") or "",
@@ -318,15 +317,45 @@ class handler(BaseHTTPRequestHandler):
             order = sweetbook.create_order(uids, shipping, external_ref=ref, idempotency_key=ref)
         except sweetbook.SweetbookError as e:
             msg = "충전금이 모자랍니다. 충전 후 다시 눌러 주세요." if e.status == 402 else f"주문 실패 — {e}"
-            return send_json(self, {"error": msg}, e.status if e.status >= 400 else 502)
+            return {"error": msg}, (e.status if e.status >= 400 else 502)
         try:
             ordering.mark_ordered(ref, order)
         except Exception as e:  # noqa: BLE001
             # 주문은 들어갔다. 기록만 못 고쳤으니 성공으로 알리되 표시한다(다시 눌러도 멱등이라 안전).
             print(f"[paylink] 주문 기록 갱신 실패 ref={ref}: {e}", file=sys.stderr)
-            return send_json(self, {"ok": True, "orderRef": ref, "saved": False})
+            return {"ok": True, "orderRef": ref, "saved": False}, 200
         print(f"[paylink] 주문 넣음 ref={ref} by={admin} cost={(order or {}).get('totalAmount')}", file=sys.stderr)
-        return send_json(self, {"ok": True, "orderRef": ref, "saved": True})
+        return {"ok": True, "orderRef": ref, "saved": True, "cost": ordering._as_int((order or {}).get("totalAmount"))}, 200
+
+    def _prepare(self, body, admin):
+        row = self._row(body, ordering.WAITING_STATUSES)
+        try:
+            uids = self._upload(row, admin)
+        except RuntimeError as e:
+            return send_json(self, {"error": str(e)}, 502)
+        return send_json(self, {"ok": True, "orderRef": row["order_ref"], **(_estimate(uids) or {})})
+
+    # ── 관리자: [주문 넣기] — 충전금에서 원가가 빠진다 ────
+    def _submit(self, body, admin):
+        row = self._row(body, (ordering.BOOKS_READY,))
+        payload, status = self._order(row, row.get("book_uids") or [], admin)
+        return send_json(self, payload, status)
+
+    # ── 관리자: [제작 주문 넣기] — 책 올리기 + 주문을 한 번에 ──
+    def _produce(self, body, admin):
+        """
+        직원이 확인 창에서 원가·충전금을 보고 누른다. 아직 안 올렸으면 올리고, 바로 주문한다.
+        충전금이 모자라면 책만 올려 둔 채(BOOKS_READY) 402 — 충전 후 다시 누르면 주문만 한다.
+        """
+        row = self._row(body, ordering.WAITING_STATUSES)
+        uids = row.get("book_uids") or []
+        if row.get("status") != ordering.BOOKS_READY or not uids:
+            try:
+                uids = self._upload(row, admin)
+            except RuntimeError as e:
+                return send_json(self, {"error": str(e)}, 502)
+        payload, status = self._order(row, uids, admin)
+        return send_json(self, payload, status)
 
     # ── 고객: 링크 열기 ──────────────────────────────────
     def _view(self, body):

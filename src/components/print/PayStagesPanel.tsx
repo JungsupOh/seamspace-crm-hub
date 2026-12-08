@@ -124,7 +124,7 @@ export function PayStagesPanel({ adminTicket, refreshKey = 0, onAuthError }: Pro
   if (!adminTicket || !data) return null;
 
   const counts = { requested: data.requested.length, waiting: data.waiting.length, done: data.done.length };
-  const needTotal = data.waiting.reduce((n, o) => n + (o.creditNeeded ?? 0), 0);
+  const needTotal = data.waiting.reduce((n, o) => n + (o.creditNeeded ?? o.estimatedCost ?? 0), 0);
   const locked = busy !== null || loading;
 
   return (
@@ -188,9 +188,9 @@ export function PayStagesPanel({ adminTicket, refreshKey = 0, onAuthError }: Pro
             : (
               <>
                 <p className="text-xs text-muted-foreground">
-                  고객 결제는 끝났습니다. [제작 요청]을 누르면 배송지·결제 내역·충전금을 확인하는 창이 열립니다 —
-                  ① 책 올리기 ② 원가만큼 충전금 확인·충전 ③ 주문 넣기.
-                  {needTotal > 0 && ` 올린 책의 원가 합계 ${formatWon(needTotal)}.`}
+                  고객 결제는 끝났습니다. [제작 요청]을 누르면 배송지·결제 내역·원가·충전금을 확인하는 창이 열리고,
+                  거기서 [제작 주문 넣기]를 누르면 스위트북에 주문이 들어갑니다(충전금에서 원가 차감).
+                  {needTotal > 0 && ` 원가 합계 ${formatWon(needTotal)}.`}
                 </p>
                 <div className="rounded-xl border border-border divide-y">
                   {data.waiting.map(o => {
@@ -224,8 +224,8 @@ export function PayStagesPanel({ adminTicket, refreshKey = 0, onAuthError }: Pro
                             </Button>
                           )}
                           {ready && (
-                            <Button size="sm" onClick={() => setOpened(o.orderRef)} disabled={locked}>
-                              <Send className="h-4 w-4 mr-1" />주문 넣기
+                            <Button size="sm" variant="outline" onClick={() => setOpened(o.orderRef)} disabled={locked}>
+                              <Upload className="h-4 w-4 mr-1" />제작 요청
                             </Button>
                           )}
                         </div>

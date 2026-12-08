@@ -260,6 +260,7 @@ Book Print API 의 `PHOTOBOOK_A5_SC`(A5 소프트커버). 50~200p, **2의 배수
         → 배송지 기록, AWAITING_PRODUCTION  (스위트북 호출 없음)       ← 결제완료(제작대기)
         → 알림톡(고객) + 텔레그램(직원)
 직원 /print '결제 링크 주문' 패널 → [제작 요청] 확인 창(action=detail: 배송지·결제·권 구성·충전금)
+   [제작 주문 넣기] action=produce = prepare + submit 한 번에 (원가는 판형 단가로 미리 계산)
    [책 올리기] action=prepare  보관 PDF → 스위트북 책 (멱등) → BOOKS_READY, 원가·잔액 표시
    (충전금이 모자라면 스위트북에서 충전)
    [주문 넣기] action=submit   견적 재확인, 모자라면 주문 안 함(402) → 주문(멱등 키=주문번호)
