@@ -127,6 +127,8 @@ export interface SkippedEntry {
 
 export interface DiaryStats {
   username: string;
+  /** 견적 기준일(YYYY-MM-DD) — 이날까지 쓴 일기만 셌다. null 이면 지금까지 전부 */
+  until?: string | null;
   total: number;
   renderable: number;
   skipped: SkippedEntry[];
@@ -249,9 +251,9 @@ export function login(username: string, password: string) {
 }
 
 export function fetchStats(
-  token: string, username: string, mode?: SplitMode, vendor?: Vendor,
+  token: string, username: string, mode?: SplitMode, vendor?: Vendor, until?: string,
 ) {
-  return post<DiaryStats>('stats', { token, username, mode, vendor });
+  return post<DiaryStats>('stats', { token, username, mode, vendor, until: until || undefined });
 }
 
 /** 인쇄 구간·분책 경계·분권 방식이 바뀔 때 견적만 다시 계산한다(일기 재조회 없음). */
@@ -272,7 +274,7 @@ export const SPLIT_MODE_LABEL: Record<SplitMode, string> = {
 export function generateVolume(
   token: string, username: string, from: string, to: string,
   includeSecret = true, vendor?: Vendor,
-  opts?: { volume?: number; volumeCount?: number; name?: string; hold?: boolean },
+  opts?: { volume?: number; volumeCount?: number; name?: string; hold?: boolean; until?: string | null },
 ) {
   return post<GeneratedFile>('generate', {
     token, username, from, to, includeSecret, vendor, ...opts,
@@ -365,6 +367,8 @@ export interface PayLinkPerson {
   username: string;
   name: string;
   includeSecret: boolean;
+  /** 견적 기준일 — 고객 화면에 '이날까지 쓴 일기로 만든 책' 으로 보인다 */
+  until?: string | null;
   volumes: { volume: number; from: string; to: string; pages: number; blanks: number; held: HeldPdf }[];
 }
 
@@ -387,6 +391,7 @@ export interface PayLinkView {
   people: {
     name: string;
     includeSecret: boolean;
+    until?: string | null;
     volumes: { volume: number; from: string; to: string; pages: number; blanks: number; price: number | null }[];
   }[];
   productAmount: number;

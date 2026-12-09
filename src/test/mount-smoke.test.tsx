@@ -492,7 +492,7 @@ fourStates('Print (묶음 바구니)', state => {
   else if (state === 'ok') {
     localStorage.setItem('print_bundle', JSON.stringify([
       { username: 'a', name: '가', includeSecret: true, env: 'sandbox', productTotal: 29000, shippingFee: 3000,
-        addedAt: '2026-12-07T00:00:00Z',
+        addedAt: '2026-12-07T00:00:00Z', until: '2026-12-05',
         volumes: [{ volume: 1, from: '2026-03', to: '2026-12', pages: 120, blanks: 0, price: 29000,
           held: { path: 'a/1_inner.pdf', coverPath: 'a/1_cover.pdf', pages: 120, spec: 'S', title: 't', ref: 'r' } }] },
       // 칸이 빠진 옛 모양 — 이름·배송비 없음
@@ -503,6 +503,20 @@ fourStates('Print (묶음 바구니)', state => {
   }
   feedStages(state);
 }, () => <Print />);
+
+it('Print — 견적 기준일 칸(기본 오늘)과 바구니의 기준일', async () => {
+  localStorage.clear();
+  localStorage.setItem('print_session', JSON.stringify({ token: 't', username: 'admin', name: '관리자', adminTicket: 'x', savedAt: Date.now() }));
+  localStorage.setItem('print_bundle', JSON.stringify([{ username: 'a', name: '가', includeSecret: true, productTotal: 29000,
+    shippingFee: 3000, addedAt: '2026-12-07T00:00:00Z', until: '2026-12-05',
+    volumes: [{ volume: 1, from: '2026-03', to: '2026-12', pages: 120, blanks: 0, price: 29000,
+      held: { path: 'a/1_inner.pdf', coverPath: 'a/1_cover.pdf', pages: 120, spec: 'S', title: 't', ref: 'r' } }] }]));
+  feedStages('empty');
+  const c = await mount(<Print />);
+  const input = screen.getByLabelText('견적 기준일') as HTMLInputElement;
+  expect(input.value).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+  expect(c.textContent ?? '').toContain('2026-12-05까지');
+});
 
 // ───────────────────────── 결제 링크 (고객) ─────────────────────────
 // 서버 응답이 오기 전·빈 값·실패·정상(칸이 빠진 사람 포함) 모두 화면이 터지면 안 된다.
@@ -533,6 +547,21 @@ fourStates('PrintPayLink (고객 결제 링크)', state => {
   sessionStorage.setItem('print_paylink_pending', JSON.stringify({ t: 'abc.def', name: '', shipping: {
     recipientName: '', recipientPhone: '', postalCode: '', address1: '' } }));
 }, () => <PrintPayLink />);
+
+it('PrintPayLink — 견적 기준일이 있으면 그날까지 쓴 일기라고 알린다', async () => {
+  sessionStorage.clear();
+  const body = {
+    orderRef: 'MD261207-ABCD', productAmount: 22000, shippingFee: 3000, totalAmount: 25000,
+    expiresAt: 0, createdAt: 1765000000, env: 'sandbox', paymentEnabled: false, paid: false,
+    people: [{ name: '이서연', includeSecret: true, until: '2026-12-08',
+      volumes: [{ volume: 1, from: '2026-03', to: '2026-12', pages: 50, blanks: 0, price: 22000 }] }],
+  };
+  vi.stubGlobal('fetch', vi.fn(() => Promise.resolve({ ok: true, status: 200, json: async () => body })));
+  sessionStorage.setItem('print_paylink_pending', JSON.stringify({ t: 'abc.def', name: '', shipping: {
+    recipientName: '', recipientPhone: '', postalCode: '', address1: '' } }));
+  const c = await mount(<PrintPayLink />);
+  await waitFor(() => expect(c.textContent ?? '').toContain('2026년 12월 8일까지 쓴 일기로 만든 책'));
+});
 
 fourStates('PrintPayLinkComplete (결제 후)', state => {
   sessionStorage.clear();

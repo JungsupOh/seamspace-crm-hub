@@ -1,6 +1,6 @@
 """
 POST /api/print/generate
-  {token, username, from, to, includeSecret?, vendor?, volume?, volumeCount?, name?}
+  {token, username, from, to, includeSecret?, vendor?, volume?, volumeCount?, name?, hold?, until?}
   -> {name, url, pages, bytes, cover{}, book?, skipped}
 
 관리자용. 본문(내지)과 표지를 각각 PDF 로 만들어 둘 다 내려준다. 업체마다 올리는
@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from _lib import bookbuild, mdiary, sweetbook
+from _lib import bookbuild, diarystats, mdiary, sweetbook
 from _lib.http import read_json, send_json
 
 
@@ -48,8 +48,12 @@ class handler(BaseHTTPRequestHandler):
                 # hold=True 면 스위트북에 올리지 않고 우리 버킷에만 보관한다.
                 # 관리자는 결제 링크로 고객에게 보내고, 결제가 되면 그때 올린다.
                 make_sweetbook_book=body.get("hold") is not True,
+                # 견적 기준일 — stats 에 넘긴 값과 같아야 견적과 PDF 편수가 같다.
+                until=body.get("until"),
             )
             return send_json(self, out)
+        except diarystats.BadUntil as e:
+            return send_json(self, {"error": str(e)}, 400)
         except bookbuild.BuildError as e:
             return send_json(self, {"error": str(e)}, e.status)
         except mdiary.MDiaryError as e:

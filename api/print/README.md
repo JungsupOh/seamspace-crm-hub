@@ -270,6 +270,9 @@ Book Print API 의 `PHOTOBOOK_A5_SC`(A5 소프트커버). 50~200p, **2의 배수
 - 세 단계 목록(action=stages)은 `print_orders` 에서 읽는다 — `volumes` 에 `payLink: true` 표시가 있는
   행만. 다른 직원·PC 에서도 같다. 결제요청은 [링크 복사](action=relink)·
   [취소](action=cancel → CANCELLED, 링크 결제 불가)를 할 수 있다.
+- **견적 기준일(until, YYYY-MM-DD)** — 관리자 조회 칸 옆(기본 오늘). stats·generate 가 그날(포함)까지 쓴 일기만
+  센다(`diarystats.apply_until`, 날짜 비교는 월 구간과 같은 `parse_api_date`). 화면은 조회 때의 기준일을 PDF 에도
+  그대로 넘기고, 바구니·결제 링크(`un`)·행(`volumes[].until`)에 남아 고객 화면에 "그날까지 쓴 일기" 로 보인다.
 - **카드가 아닌 결제**(세금계산서·계좌이체 등)는 직원이 입금을 확인하고 [결제완료 처리](action=markpaid)
   — 받는 분·배송지를 직원이 넣고 결제요청 → 결제완료(제작대기). 토스는 거치지 않고, 보관 PDF 확인·
   알림톡(끌 수 있음)·직원 텔레그램(결제수단·처리자·메모)은 카드 결제와 같다. 결제 수단은 DB 에 따로

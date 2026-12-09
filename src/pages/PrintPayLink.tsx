@@ -252,6 +252,12 @@ export default function PrintPayLink() {
     );
   }
 
+  // 견적 기준일 — 모두에게 있으면 가장 늦은 날을 보여 준다(없으면 링크 만든 날).
+  const untils = (view.people ?? []).map(p => p.until ?? '');
+  const untilLabel = untils.length && untils.every(u => /^\d{4}-\d{2}-\d{2}$/.test(u))
+    ? (() => { const [y, m, d] = [...untils].sort().at(-1)!.split('-'); return `${y}년 ${Number(m)}월 ${Number(d)}일`; })()
+    : '';
+
   return (
     <Shell>
       {!view.paymentEnabled && (
@@ -275,7 +281,9 @@ export default function PrintPayLink() {
           </div>
         </div>
         <p className="text-[11px] text-muted-foreground">
-          {view.createdAt > 0 && <>{fmtDate(view.createdAt)}까지 쓴 일기로 만든 책입니다. 그 뒤에 쓴 일기는 들어가지 않습니다. </>}
+          {untilLabel
+            ? <>{untilLabel}까지 쓴 일기로 만든 책입니다. 그 뒤에 쓴 일기는 들어가지 않습니다. </>
+            : view.createdAt > 0 && <>{fmtDate(view.createdAt)}까지 쓴 일기로 만든 책입니다. 그 뒤에 쓴 일기는 들어가지 않습니다. </>}
           {view.expiresAt > 0 && <>이 링크는 {fmtDate(view.expiresAt)}까지 결제할 수 있습니다.</>}
         </p>
       </section>

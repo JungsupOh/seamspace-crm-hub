@@ -27,6 +27,8 @@ export interface BundleItem {
   username: string;
   name: string;
   includeSecret: boolean;
+  /** 견적 기준일(YYYY-MM-DD) — 이날까지 쓴 일기로 만든 책. 옛 바구니엔 없다 */
+  until?: string | null;
   volumes: BundleVolume[];
   productTotal: number;
   /** 이 사용자만 따로 보냈다면 붙었을 배송비 — 묶음 절감액 계산에 쓴다 */
@@ -79,7 +81,7 @@ export function saveBundle(items: BundleItem[]) {
  */
 export function makeBundleItem(params: {
   username: string; name: string; includeSecret: boolean;
-  quote: Quote; files: GeneratedFile[];
+  quote: Quote; files: GeneratedFile[]; until?: string | null;
 }): BundleItem | null {
   const { quote, files } = params;
   if (!files.length || files.length !== quote.volumes.length) return null;
@@ -97,6 +99,7 @@ export function makeBundleItem(params: {
     username: params.username,
     name: params.name || params.username,
     includeSecret: params.includeSecret,
+    until: params.until ?? null,
     volumes,
     productTotal: quote.productTotal,
     shippingFee: quote.shippingFee,
@@ -151,6 +154,7 @@ export function payLinkPeople(items: BundleItem[]): PayLinkPerson[] {
     username: i.username,
     name: i.name,
     includeSecret: i.includeSecret,
+    until: i.until ?? null,
     volumes: i.volumes.map(v => ({
       volume: v.volume, from: v.from, to: v.to, pages: v.pages, blanks: v.blanks, held: v.held,
     })),

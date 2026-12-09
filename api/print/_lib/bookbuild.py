@@ -8,7 +8,7 @@
 import io
 from datetime import datetime
 
-from . import cover, mdiary, pricing, secret, storage, sweetbook
+from . import cover, diarystats, mdiary, pricing, secret, storage, sweetbook
 from .render import is_renderable, parse_api_date, render_volume
 
 
@@ -123,7 +123,7 @@ def guard_secret(include_secret):
 
 def build_volume(token, username, ym_from, ym_to, *, include_secret=True,
                  vendor=None, volume=1, volume_count=1, display_name=None,
-                 make_sweetbook_book=True):
+                 make_sweetbook_book=True, until=None):
     """
     한 권을 만들어 내지·표지 PDF 를 Storage 에 올리고, 스위트북이면 책까지 등록한다.
 
@@ -133,7 +133,8 @@ def build_volume(token, username, ym_from, ym_to, *, include_secret=True,
     display_name = (display_name or "").strip() or username
     guard_secret(include_secret)
 
-    entries = mdiary.fetch_all(token, username)
+    # 견적 기준일 — 견적(stats)과 같은 날까지만. 그 뒤에 쓴 일기는 넣지 않는다.
+    entries = diarystats.apply_until(mdiary.fetch_all(token, username), until)
     selected = select_entries(entries, ym_from, ym_to, include_secret)
     if not selected:
         raise BuildError("선택한 구간에 인쇄할 일기가 없습니다.")

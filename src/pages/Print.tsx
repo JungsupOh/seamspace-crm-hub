@@ -38,6 +38,7 @@ import {
   type BundleItem,
 } from '@/lib/printBundle';
 import { PayStagesPanel } from '@/components/print/PayStagesPanel';
+import { todayKst } from '@/lib/leadFollowup';
 
 /** 방금 만든 결제 링크 — 대화창에 보여 준다. 목록은 서버(PayStagesPanel)가 갖는다. */
 interface CreatedLink {
@@ -60,6 +61,9 @@ export default function Print() {
 
   // 조회
   const [target, setTarget] = useState('');
+  // 견적 기준일 — 이날까지 쓴 일기만 견적·PDF 에 넣는다. 견적을 보낸 뒤 학생이 일기를 더 써도
+  // 같은 날짜로 다시 조회하면 견적과 같은 책이 나온다. 기본은 오늘.
+  const [until, setUntil] = useState(() => todayKst());
   const [loading, setLoading] = useState(false);
   const [stats, setStats] = useState<DiaryStats | null>(null);
 
@@ -174,7 +178,7 @@ export default function Print() {
     setLoading(true);
     resetQuery();
     try {
-      const s = await fetchStats(session.token, target.trim(), splitMode, vendor);
+      const s = await fetchStats(session.token, target.trim(), splitMode, vendor, until || undefined);
       setStats(s);
       // 비밀글 기본값은 '포함'. 남의 일기를 뽑는 경우(슈퍼유저 권한)에도 기본은 같고,
       // 대신 안내 문구를 바꿔 포함 여부를 의식적으로 고르게 한다.
@@ -267,7 +271,8 @@ export default function Print() {
         const file = await generateVolume(
           session.token, stats.username, v.from, v.to, includeSecret, vendor,
           // hold — 스위트북에 올리지 않고 보관만 한다. 고객이 결제하면 그때 올린다.
-          { volume: v.volume, volumeCount: quote.volumes.length, name: stats.name, hold: true },
+          // until — 견적을 낸 조회와 같은 기준일. 그사이 쓴 일기가 들어가 견적과 달라지지 않게.
+          { volume: v.volume, volumeCount: quote.volumes.length, name: stats.name, hold: true, until: stats.until ?? null },
         );
         made.push(file);
         setFiles([...made]);
@@ -286,7 +291,7 @@ export default function Print() {
 
   function currentItem(): BundleItem | null {
     if (!stats || !quote) return null;
-    return makeBundleItem({ username: stats.username, name: stats.name, includeSecret, quote, files });
+    return makeBundleItem({ username: stats.username, name: stats.name, includeSecret, quote, files, until: stats.until ?? null });
   }
 
   /**
@@ -453,6 +458,17 @@ export default function Print() {
                     : <><Search className="h-4 w-4 mr-1.5" />조회</>}
                 </Button>
               </div>
+              <div className="flex items-center gap-2 text-sm">
+                <Label htmlFor="print-until" className="shrink-0 text-muted-foreground">견적 기준일</Label>
+                <Input id="print-until" type="date" value={until} max={todayKst()}
+                  onChange={e => setUntil(e.target.value)} className="h-9 w-44" />
+                <span className="text-xs text-muted-foreground">이날까지 쓴 일기만 견적·PDF 에 넣습니다.</span>
+              </div>
+              {stats && (stats.until ?? '') !== until && (
+                <p className="text-xs text-amber-700 bg-amber-50 rounded-lg px-3 py-2">
+                  기준일을 바꿨습니다 — [조회]를 다시 눌러야 견적에 반영됩니다. 지금 견적·PDF 는 {stats.until ?? '지금까지 전부'} 기준입니다.
+                </p>
+              )}
               {loading && (
                 <p className="text-xs text-muted-foreground">
                   전체 기간을 훑는 중입니다. 일기가 많으면 시간이 걸립니다.
@@ -488,6 +504,7 @@ export default function Print() {
                             <span className="text-amber-600"> · 빈 종이 포함</span>
                           )}
                           {!item.includeSecret && ' · 비밀글 제외'}
+                          {item.until && ` · ${item.until}까지`}
                         </p>
                       </div>
                       <div className="flex items-center gap-3 shrink-0">
@@ -553,6 +570,9 @@ export default function Print() {
                   <span className="text-muted-foreground">님이 작성한 글 </span>
                   <span className="font-semibold tabular">{stats.renderable}</span>
                   <span className="text-muted-foreground">개입니다.</span>
+                  {stats.until && (
+                    <span className="text-xs text-muted-foreground ml-2">({stats.until}까지 쓴 일기 기준)</span>
+                  )}
                   {stats.name !== stats.username && (
                     <span className="text-xs text-muted-foreground ml-2">({stats.username})</span>
                   )}

@@ -8,6 +8,8 @@ pricing.price_for 를 다시 부른다. 견적과 같은 함수라 화면 금액
 화면 값이 틀려도(옛 바구니·조작) 링크에는 올바른 금액이 서명된다.
 """
 
+import re
+
 from . import pricing
 
 VENDOR = "sweetbook"
@@ -86,8 +88,12 @@ def build(people_in):
                 "pr": price, "ip": path, "cp": cover_path, "rf": ref[:100],
                 "ti": str(held.get("title") or username)[:120],
             })
+        until = str(person.get("until") or "").strip()
+        if until and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", until):
+            raise LinkError(f"{username} 의 견적 기준일 형식이 올바르지 않습니다.")
         people.append({
             "u": username,
+            "un": until,   # 견적 기준일 — 고객 화면에 '이날까지 쓴 일기' 로 보인다
             "n": str(person.get("name") or username).strip()[:40],
             "s": person.get("includeSecret", True) is not False,
             "v": vols,
@@ -118,6 +124,7 @@ def public_view(link):
             {
                 "name": p.get("n") or "",
                 "includeSecret": bool(p.get("s", True)),
+                "until": p.get("un") or None,
                 "volumes": [
                     {"volume": v.get("no"), "from": v.get("f"), "to": v.get("t"),
                      "pages": v.get("p"), "blanks": v.get("bl", 0), "price": v.get("pr")}
@@ -154,6 +161,7 @@ def order_context(link, book_uids=()):
             {"volume": v.get("no"), "from": v.get("f"), "to": v.get("t"), "pages": v.get("p"),
              "blanks": v.get("bl", 0), "price": v.get("pr"),
              "username": p.get("u"), "name": p.get("n"), "includeSecret": p.get("s", True),
+             "until": p.get("un") or None,
              "bookUid": uids[i] if i < len(uids) else None,
              "pdfPath": v.get("ip"), "coverPath": v.get("cp"), "title": v.get("ti"), "ref": v.get("rf"),
              "payLink": True}
@@ -189,7 +197,8 @@ def link_from_row(row):
     for v in row.get("volumes") or []:
         u = v.get("username") or ""
         if u not in index:
-            index[u] = {"u": u, "n": v.get("name") or u, "s": v.get("includeSecret", True) is not False, "v": []}
+            index[u] = {"u": u, "n": v.get("name") or u, "s": v.get("includeSecret", True) is not False,
+                        "un": v.get("until") or "", "v": []}
             people.append(index[u])
         index[u]["v"].append({
             "no": v.get("volume"), "f": v.get("from"), "t": v.get("to"), "p": v.get("pages"),

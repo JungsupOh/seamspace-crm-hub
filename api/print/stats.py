@@ -1,5 +1,5 @@
 """
-POST /api/print/stats  {token, username, mode?, vendor?}
+POST /api/print/stats  {token, username, mode?, vendor?, until?}
   -> {total, renderable, skipped[], firstDate, lastDate, monthly[], monthlyPublic[], secret{}, quote}
 
 관리자용. 조회 대상 username 을 요청 본문으로 받는다 — login.py 가 관리자만
@@ -30,8 +30,11 @@ class handler(BaseHTTPRequestHandler):
             if not username:
                 return send_json(self, {"error": "조회할 사용자 아이디를 입력해 주세요."}, 400)
 
-            data = diarystats.build(token, username, body.get("mode"), body.get("vendor"))
+            data = diarystats.build(token, username, body.get("mode"), body.get("vendor"),
+                                    until=body.get("until"))
             return send_json(self, data)
+        except diarystats.BadUntil as e:
+            return send_json(self, {"error": str(e)}, 400)
         except diarystats.NotFound as e:
             return send_json(self, {"error": str(e)}, 404)
         except mdiary.MDiaryError as e:

@@ -86,6 +86,17 @@ describe('방금 만든 PDF → 바구니 항목', () => {
     expect(it2!.includeSecret).toBe(false);
   });
 
+  it('견적 기준일을 담고 결제 링크 요청에도 싣는다', () => {
+    const it3 = makeBundleItem({
+      username: 'wee', name: '위', includeSecret: true, until: '2026-12-08',
+      quote: quote([{ price: 20000 }], 20000), files: [file(held('wee/1_inner.pdf', 200), 200)],
+    });
+    expect(it3!.until).toBe('2026-12-08');
+    expect(payLinkPeople([it3!])[0].until).toBe('2026-12-08');
+    // 옛 바구니(기준일 없음)도 그대로 보낼 수 있다
+    expect(payLinkPeople([item('a')])[0].until).toBeNull();
+  });
+
   it('보관되지 않은 권이 하나라도 있으면 담지 않는다', () => {
     expect(makeBundleItem({
       username: 'w', name: 'w', includeSecret: true,
