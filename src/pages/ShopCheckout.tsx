@@ -6,6 +6,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { getCart, getCartTotal, clearCart, getShopProduct, isCheckoutSubmittable, isServiceOnly, type CartItem } from '@/lib/shop';
 import { formatPhone } from '@/lib/utils';
+import { openPostcode } from '@/lib/postcode';
 import { notifyShopOrder } from '@/lib/telegram';
 import { toast } from 'sonner';
 
@@ -64,21 +65,10 @@ export default function ShopCheckout() {
   const f = (k: keyof typeof form, v: string) => setForm(p => ({ ...p, [k]: v }));
 
   // Daum 우편번호 검색
-  const openPostcode = () => {
-    if (!(window as any).daum?.Postcode) {
-      const script = document.createElement('script');
-      script.src = '//t1.daumcdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js';
-      script.onload = () => openPostcode();
-      document.head.appendChild(script);
-      return;
-    }
-    new (window as any).daum.Postcode({
-      oncomplete: (data: any) => {
-        f('zipcode', data.zonecode);
-        f('address', data.address);
-      },
-    }).open();
-  };
+  const findAddress = () => openPostcode(data => {
+    f('zipcode', data.zonecode);
+    f('address', data.address);
+  });
 
   const emailValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim());
   const canSubmit = isCheckoutSubmittable(form, needsShipping);
@@ -224,7 +214,7 @@ export default function ShopCheckout() {
           </p>
           <div className="flex gap-2">
             <Input value={form.zipcode} readOnly placeholder="우편번호" className="h-10 w-28" />
-            <Button variant="outline" className="h-10" onClick={openPostcode}>주소 검색</Button>
+            <Button variant="outline" className="h-10" onClick={findAddress}>주소 검색</Button>
           </div>
           <Input value={form.address} readOnly placeholder="기본 주소" className="h-10" />
           <Input value={form.addressDetail} onChange={e => f('addressDetail', e.target.value)}

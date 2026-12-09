@@ -151,7 +151,7 @@ class handler(BaseHTTPRequestHandler):
             admin_actions = {
                 "create": self._create, "stages": self._stages, "relink": self._relink,
                 "cancel": self._cancel, "prepare": self._prepare, "submit": self._submit,
-                "detail": self._detail, "produce": self._produce,
+                "detail": self._detail, "produce": self._produce, "markpaid": self._markpaid,
             }
             if action in admin_actions:
                 admin = self._admin(body)
@@ -220,6 +220,40 @@ class handler(BaseHTTPRequestHandler):
             raise paylink.LinkError("방금 결제되었거나 이미 취소된 주문입니다.", 409)
         print(f"[paylink] 결제요청 취소 ref={row['order_ref']} by={admin}", file=sys.stderr)
         return send_json(self, {"ok": True})
+
+    def _markpaid(self, body, admin):
+        """
+        [결제완료 처리] — 카드가 아닌 결제(세금계산서·계좌이체 등)를 직원이 확인하고 넘긴다.
+        결제요청 → 결제완료(제작대기). 고객이 링크를 열지 않았을 수 있으니 배송지는 직원이 넣는다.
+        토스를 거치지 않을 뿐 그 뒤(알림톡·텔레그램·제작 요청)는 카드 결제와 같다.
+        """
+        row = self._row(body, (ordering.REQUESTED,))
+        ref = row["order_ref"]
+        shipping = body.get("shipping") or {}
+        missing = ordering.require_shipping(shipping)
+        if missing:
+            raise paylink.LinkError(f"{', '.join(missing)}을(를) 입력해 주세요.")
+        method = str(body.get("method") or "계좌이체").strip()[:20]
+        note = str(body.get("note") or "").strip()[:100]
+        link = paylink.link_dict_from_row(row)
+        # 카드 결제와 같은 확인 — 인쇄 파일이 없으면 넘기지 않는다(제작 요청에서 막힌다).
+        paths = [p for h in paylink.held_volumes(link) for p in (h["path"], h["coverPath"])]
+        if [p for p in paths if not storage.exists(p)]:
+            raise paylink.LinkError("보관된 인쇄 파일을 찾지 못했습니다. PDF 를 다시 만들어 새 결제요청을 만들어 주세요.", 409)
+        if not ordering.mark_paid(ref, shipping):
+            raise paylink.LinkError("방금 결제되었거나 취소된 주문입니다. 목록을 새로 불러 주세요.", 409)
+        print(f"[paylink] 결제완료 처리 ref={ref} by={admin} method={method} note={note!r}", file=sys.stderr)
+        view = paylink.public_view(link)
+        product_name = ordering.book_product_name(
+            [p["name"] for p in view["people"]], sum(len(p.get("volumes") or []) for p in view["people"]))
+        alimtalk = False
+        if sweetbook.is_live():
+            if body.get("notify", True) is not False:
+                alimtalk = ordering.send_paid_alimtalk(
+                    shipping.get("recipientName"), shipping.get("recipientPhone"), product_name)
+            via = f"{method} · {admin} 처리" + (f" · {note}" if note else "")
+            ordering.notify_paid_telegram(ref, shipping, product_name, link["amount"], via=via)
+        return send_json(self, {"ok": True, "orderRef": ref, "alimtalk": alimtalk})
 
     # ── 관리자: 세 단계 목록 ─────────────────────────────
     def _stages(self, body, admin):

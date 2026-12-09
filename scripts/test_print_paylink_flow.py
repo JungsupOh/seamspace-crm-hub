@@ -304,6 +304,38 @@ made = fresh(); WORLD["tg_fail"] = True
 r = call("place", t=made["token"], shipping=SHIP, **PAY)
 check("텔레그램이 실패해도 결제는 성공", (r["status"], DB["MD261208-TEST"]["status"]), (200, "AWAITING_PRODUCTION"))
 
+print("\n[결제완료 처리] — 카드가 아닌 결제(계좌이체 등)를 직원이 확인")
+made = fresh()
+mp = lambda **b: call("markpaid", adminTicket=ADMIN, orderRef="MD261208-TEST", **b)
+check("관리자 표 없으면 401", call("markpaid", orderRef="MD261208-TEST", shipping=SHIP)["status"], 401)
+check("배송지 빠지면 400", mp(shipping={**SHIP, "address1": ""})["status"], 400)
+check("400 이면 그대로 결제요청", DB["MD261208-TEST"]["status"], "PAYMENT_REQUESTED")
+WORLD["files"] = False
+check("보관 PDF 없으면 409", mp(shipping=SHIP)["status"], 409)
+WORLD["files"] = True
+r = mp(shipping=SHIP, method="계좌이체", note="입금자 테바")
+check("결제완료(제작대기)로", (r["status"], DB["MD261208-TEST"]["status"]), (200, "AWAITING_PRODUCTION"))
+check("배송지 기록", (DB["MD261208-TEST"]["recipient_name"], DB["MD261208-TEST"]["address1"]), ("홍", "대전"))
+check("토스 승인·스위트북 호출 없음", ([x for x in LOG if x[0] == "confirm"], sweetbook_calls()), ([], []))
+check("알림톡 1건·텔레그램 1건", (len(ALIM), len(TG)), (1, 1))
+check("텔레그램에 결제수단·처리자", all(x in TG[0] for x in ("계좌이체", "boss", "입금자 테바")), True)
+check("두 번 처리하면 409", mp(shipping=SHIP)["status"], 409)
+check("제작 요청 확인 창이 열린다", call("detail", adminTicket=ADMIN, orderRef="MD261208-TEST")["status"], 200)
+made = fresh()
+mp(shipping=SHIP, notify=False)
+check("알림톡 끄면 텔레그램만", (len(ALIM), len(TG)), (0, 1))
+made = fresh()
+call("cancel", adminTicket=ADMIN, orderRef="MD261208-TEST")
+check("취소된 주문은 409", mp(shipping=SHIP)["status"], 409)
+made = fresh()
+r = call("place", t=made["token"], shipping=SHIP, **PAY)
+check("카드 결제된 주문은 409", mp(shipping=SHIP)["status"], 409)
+made = fresh(); WORLD["env"] = "sandbox"
+DB["MD261208-TEST"]["vendor_env"] = "sandbox"
+r = mp(shipping=SHIP)
+check("Sandbox: 넘어가되 알림톡·텔레그램 없음", (r["status"], len(ALIM), len(TG)), (200, 0, 0))
+WORLD["env"] = "live"
+
 print("\n/shop 주문조회")
 made = fresh()
 lk = lambda **b: call("lookup", **b)

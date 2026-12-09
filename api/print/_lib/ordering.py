@@ -6,6 +6,7 @@
 (인쇄된 책은 되돌릴 수 없고, 결제는 환불로 되돌릴 수 있다).
 """
 
+import html
 import json
 import sys
 import os
@@ -296,14 +297,14 @@ def send_paid_alimtalk(name, phone, product_name):
 
 
 # ── 결제완료 텔레그램 (직원 알림) ─────────────────────────
-def notify_paid_telegram(order_ref, shipping, product_name, amount):
+def notify_paid_telegram(order_ref, shipping, product_name, amount, via=None):
     """
     고객 결제 직후 직원에게. notify-telegram 엣지 함수를 서비스롤 키로 부른다(봇 토큰은 그 함수에만).
     **실패해도 예외를 올리지 않는다** — 결제는 이미 끝났다.
     """
     addr = " ".join(x for x in (shipping.get("address1"), shipping.get("address2")) if x)
     text = (
-        "📚 <b>일기책 결제 완료</b>\n\n"
+        "📚 <b>일기책 결제 완료</b>" + (f" ({html.escape(via)})" if via else "") + "\n\n"
         f"🆔 {order_ref}\n"
         f"👤 {shipping.get('recipientName') or ''} / {shipping.get('recipientPhone') or ''}\n"
         f"🎁 {product_name}\n"

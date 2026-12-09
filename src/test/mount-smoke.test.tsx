@@ -440,6 +440,50 @@ it('ProductionDialog — 테스트 환경이면 주의 표시', async () => {
   await waitFor(() => expect(document.body.textContent ?? '').toContain('테스트 환경입니다'));
 });
 
+// [결제완료 처리] 창 — 계좌이체 등 카드가 아닌 결제를 직원이 넘긴다.
+import { MarkPaidDialog } from '../components/print/MarkPaidDialog';
+import type { PayLinkOrder } from '@/lib/print';
+
+const PAYING = { orderRef: 'MD261208-ABCD', status: 'PAYMENT_REQUESTED', names: '가', books: 1, totalAmount: 25300 } as unknown as PayLinkOrder;
+fourStates('MarkPaidDialog (결제완료 처리)', state => feedStages(state),
+  () => <MarkPaidDialog adminTicket="x" order={{ ...PAYING }} onClose={noop} onDone={noop} />,
+  { allowEmptyDom: true });
+
+it('MarkPaidDialog — 배송지를 넣어야 버튼이 열리고, 누르면 markpaid 로 보낸다', async () => {
+  const fetchMock = vi.fn(() => Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true, orderRef: PAYING.orderRef }) }));
+  vi.stubGlobal('fetch', fetchMock);
+  vi.stubGlobal('confirm', () => true);
+  // 우편번호 창 대신 바로 결과를 준다
+  (window as unknown as { daum: unknown }).daum = {
+    Postcode: class { constructor(private o: { oncomplete: (d: { zonecode: string; address: string }) => void }) {}
+      open() { this.o.oncomplete({ zonecode: '34000', address: '대전 유성구 대학로 1' }); } },
+  };
+  const done = vi.fn();
+  await mount(<MarkPaidDialog adminTicket="x" order={{ ...PAYING }} onClose={noop} onDone={done} />);
+  const btn = () => screen.getByRole('button', { name: /^결제완료 처리$/ }) as HTMLButtonElement;
+  expect(document.body.textContent ?? '').toContain('25,300원');
+  expect(btn().disabled).toBe(true);
+  fireEvent.change(screen.getByPlaceholderText('받는 분 *'), { target: { value: '홍길동' } });
+  fireEvent.change(screen.getByPlaceholderText('연락처 *'), { target: { value: '01011112222' } });
+  fireEvent.click(screen.getByRole('button', { name: /주소 찾기/ }));
+  fireEvent.click(screen.getByRole('button', { name: '세금계산서' }));
+  await waitFor(() => expect(btn().disabled).toBe(false));
+  fireEvent.click(btn());
+  await waitFor(() => expect(done).toHaveBeenCalled());
+  const body = JSON.parse((fetchMock.mock.calls[0] as unknown as [string, { body: string }])[1].body);
+  expect(body).toMatchObject({ action: 'markpaid', orderRef: 'MD261208-ABCD', method: '세금계산서', notify: true,
+    shipping: { recipientName: '홍길동', recipientPhone: '010-1111-2222', postalCode: '34000', address1: '대전 유성구 대학로 1' } });
+  delete (window as unknown as { daum?: unknown }).daum;
+});
+
+it('PayStagesPanel — 결제요청 줄에 [결제완료 처리]', async () => {
+  feedStages('ok');
+  const container = await mount(<PayStagesPanel adminTicket="x" />);
+  await waitFor(() => expect(container.textContent ?? '').toContain('결제요청 1'));
+  fireEvent.mouseDown(screen.getByRole('tab', { name: /결제요청/ }));
+  await waitFor(() => expect(screen.getAllByRole('button', { name: /결제완료 처리/ }).length).toBe(1));
+});
+
 fourStates('Print (묶음 바구니)', state => {
   localStorage.clear();
   localStorage.setItem('print_session', JSON.stringify({ token: 't', username: 'admin', name: '관리자', adminTicket: 'x', savedAt: Date.now() }));

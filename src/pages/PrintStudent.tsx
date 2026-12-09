@@ -19,6 +19,7 @@ import {
   Dialog, DialogContent, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog';
 import { formatPhone } from '@/lib/utils';
+import { openPostcode } from '@/lib/postcode';
 import {
   customerLogin, customerGoogleLogin, fetchCustomerStats, fetchPreview,
   prepareBooks, placeCustomerOrder,
@@ -225,24 +226,10 @@ export default function PrintStudent() {
     }
   }
 
-  const openPostcode = () => {
-    const daum = (window as unknown as { daum?: { Postcode?: unknown } }).daum;
-    if (!daum?.Postcode) {
-      const script = document.createElement('script');
-      script.src = '//t1.daumcdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js';
-      script.onload = () => openPostcode();
-      document.head.appendChild(script);
-      return;
-    }
-    new (window as unknown as {
-      daum: { Postcode: new (o: { oncomplete: (d: { zonecode: string; address: string }) => void }) => { open: () => void } };
-    }).daum.Postcode({
-      oncomplete: (data) => {
-        setShipping(p => ({ ...p, postalCode: data.zonecode, address1: data.address }));
-        setTimeout(() => addrDetailRef.current?.focus(), 50);
-      },
-    }).open();
-  };
+  const findAddress = () => openPostcode(data => {
+    setShipping(p => ({ ...p, postalCode: data.zonecode, address1: data.address }));
+    setTimeout(() => addrDetailRef.current?.focus(), 50);
+  });
 
   /** 책을 만들어 두고 결제 단계로. 여기까지는 과금되지 않는다. */
   async function handlePrepare() {
@@ -598,9 +585,9 @@ export default function PrintStudent() {
                 <div>
                   <Label>우편번호</Label>
                   <div className="flex gap-2">
-                    <Input value={shipping.postalCode} readOnly onClick={openPostcode}
+                    <Input value={shipping.postalCode} readOnly onClick={findAddress}
                       className="cursor-pointer bg-muted/40" />
-                    <Button type="button" variant="outline" size="icon" onClick={openPostcode}
+                    <Button type="button" variant="outline" size="icon" onClick={findAddress}
                       aria-label="우편번호 찾기">
                       <Search className="h-4 w-4" />
                     </Button>
@@ -608,7 +595,7 @@ export default function PrintStudent() {
                 </div>
                 <div>
                   <Label>주소</Label>
-                  <Input value={shipping.address1} readOnly onClick={openPostcode} className="cursor-pointer bg-muted/40" />
+                  <Input value={shipping.address1} readOnly onClick={findAddress} className="cursor-pointer bg-muted/40" />
                 </div>
               </div>
               <div className="grid gap-3 sm:grid-cols-2">

@@ -1,6 +1,7 @@
 // /print 관리자 — 결제 링크 주문 세 단계
 //
 //   결제요청            링크를 보냈고 고객 결제 전. [링크 복사] [취소]
+//                       카드 결제가 되면 자동으로 다음 단계. 계좌이체 등은 [결제완료 처리](MarkPaidDialog)
 //   결제완료(제작대기)   고객 결제 끝. [제작 요청] → 확인 창(ProductionDialog)에서 배송지·결제 내역·
 //                       충전금을 보고 책 올리기 → 충전금 확인·충전 → [주문 넣기]
 //   제작요청완료         스위트북 주문이 들어갔다. 이후 상태는 스위트북 웹훅이 갱신한다
@@ -10,7 +11,8 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import { toast } from 'sonner';
-import { Copy, Loader2, RefreshCw, Send, Trash2, Upload } from 'lucide-react';
+import { CheckCircle2, Copy, Loader2, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { MarkPaidDialog } from './MarkPaidDialog';
 import { ProductionDialog } from './ProductionDialog';
 import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
@@ -54,6 +56,8 @@ export function PayStagesPanel({ adminTicket, refreshKey = 0, onAuthError }: Pro
   const [tab, setTab] = useState<PayStage | null>(null);
   const [opened, setOpened] = useState<string | null>(null);   // 제작 요청 확인 창
   const closeDialog = useCallback(() => setOpened(null), []);
+  const [paying, setPaying] = useState<PayLinkOrder | null>(null);   // 결제완료 처리 창
+  const closePaying = useCallback(() => setPaying(null), []);
 
   const load = useCallback(async () => {
     if (!adminTicket) return;
@@ -158,6 +162,11 @@ export function PayStagesPanel({ adminTicket, refreshKey = 0, onAuthError }: Pro
           {counts.requested === 0
             ? <p className="text-xs text-muted-foreground py-4 text-center">결제를 기다리는 링크가 없습니다.</p>
             : (
+              <>
+              <p className="text-xs text-muted-foreground mb-2">
+                고객이 링크로 카드 결제하면 자동으로 결제완료(제작대기)로 넘어갑니다.
+                계좌이체·세금계산서 등으로 받았으면 입금 확인 후 [결제완료 처리]를 눌러 주세요.
+              </p>
               <div className="rounded-xl border border-border divide-y">
                 {data.requested.map(o => (
                   <div key={o.orderRef} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
@@ -168,6 +177,10 @@ export function PayStagesPanel({ adminTicket, refreshKey = 0, onAuthError }: Pro
                       </p>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
+                      <Button size="sm" variant="outline" onClick={() => setPaying(o)} disabled={locked}
+                        title="계좌이체·세금계산서 등 카드가 아닌 결제를 확인했을 때">
+                        <CheckCircle2 className="h-4 w-4 mr-1" />결제완료 처리
+                      </Button>
                       <button type="button" title="링크 복사" onClick={() => void copy(o)} disabled={locked}
                         className="text-muted-foreground hover:text-foreground disabled:opacity-40">
                         {busy === o.orderRef ? <Loader2 className="h-4 w-4 animate-spin" /> : <Copy className="h-4 w-4" />}
@@ -178,6 +191,7 @@ export function PayStagesPanel({ adminTicket, refreshKey = 0, onAuthError }: Pro
                   </div>
                 ))}
               </div>
+              </>
             )}
         </TabsContent>
 
@@ -218,16 +232,9 @@ export function PayStagesPanel({ adminTicket, refreshKey = 0, onAuthError }: Pro
                           )}
                         </div>
                         <div className="shrink-0">
-                          {!ready && (
-                            <Button size="sm" variant="outline" onClick={() => setOpened(o.orderRef)} disabled={locked}>
-                              <Upload className="h-4 w-4 mr-1" />제작 요청
-                            </Button>
-                          )}
-                          {ready && (
-                            <Button size="sm" variant="outline" onClick={() => setOpened(o.orderRef)} disabled={locked}>
-                              <Upload className="h-4 w-4 mr-1" />제작 요청
-                            </Button>
-                          )}
+                          <Button size="sm" variant="outline" onClick={() => setOpened(o.orderRef)} disabled={locked}>
+                            <Upload className="h-4 w-4 mr-1" />제작 요청
+                          </Button>
                         </div>
                       </div>
                     );
@@ -261,6 +268,8 @@ export function PayStagesPanel({ adminTicket, refreshKey = 0, onAuthError }: Pro
         </TabsContent>
       </Tabs>
 
+      <MarkPaidDialog adminTicket={adminTicket} order={paying} onClose={closePaying}
+        onDone={() => { setTab('waiting'); void load(); }} onAuthError={onAuthError} />
       <ProductionDialog adminTicket={adminTicket} orderRef={opened} onClose={closeDialog}
         onChanged={() => void load()} onAuthError={onAuthError} />
     </div>

@@ -478,6 +478,19 @@ export function cancelPayLink(adminTicket: string, orderRef: string) {
   return post<{ ok: true }>('paylink', { action: 'cancel', adminTicket, orderRef });
 }
 
+/**
+ * [결제완료 처리] — 카드가 아닌 결제(세금계산서·계좌이체 등)를 직원이 확인하고 결제완료(제작대기)로 넘긴다.
+ * 배송지는 직원이 넣는다. notify=false 면 고객 알림톡을 보내지 않는다(직원 텔레그램은 간다).
+ */
+export function markPayLinkPaid(
+  adminTicket: string, orderRef: string, shipping: ShippingInput,
+  opts: { method?: string; note?: string; notify?: boolean } = {},
+) {
+  return post<{ ok: true; orderRef: string; alimtalk: boolean }>('paylink', {
+    action: 'markpaid', adminTicket, orderRef, shipping, ...opts,
+  });
+}
+
 /** 제작 요청 확인 창 — 배송지·결제 내역·권 구성 + 스위트북 충전금(책을 올렸으면 원가) */
 export interface ProductionDetail extends PayLinkOrder {
   postalCode: string;

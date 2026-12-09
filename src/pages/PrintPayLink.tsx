@@ -16,6 +16,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { formatPhone } from '@/lib/utils';
+import { openPostcode } from '@/lib/postcode';
 import {
   formatWon, formatYm, placePayLink, viewPayLink,
   type PayLinkOrderResult, type PayLinkView, type ShippingInput,
@@ -173,23 +174,11 @@ export default function PrintPayLink() {
     if (failMessage) toast.error(failMessage);
   }, [failMessage]);
 
-  function openPostcode() {
-    const w = window as unknown as {
-      daum?: { Postcode?: new (o: { oncomplete: (d: { zonecode: string; address: string }) => void }) => { open: () => void } };
-    };
-    if (!w.daum?.Postcode) {
-      const script = document.createElement('script');
-      script.src = '//t1.daumcdn.net/mapjsapi/bundle/postcode/prod/postcode.v2.js';
-      script.onload = () => openPostcode();
-      document.head.appendChild(script);
-      return;
-    }
-    new w.daum.Postcode({
-      oncomplete: d => {
-        setShipping(p => ({ ...p, postalCode: d.zonecode, address1: d.address }));
-        setTimeout(() => detailRef.current?.focus(), 50);
-      },
-    }).open();
+  function findAddress() {
+    openPostcode(d => {
+      setShipping(p => ({ ...p, postalCode: d.zonecode, address1: d.address }));
+      setTimeout(() => detailRef.current?.focus(), 50);
+    });
   }
 
   const shippingReady = !!(shipping.recipientName.trim() && shipping.recipientPhone.trim()
@@ -300,13 +289,13 @@ export default function PrintPayLink() {
             onChange={e => setShipping(p => ({ ...p, recipientPhone: formatPhone(e.target.value) }))} />
         </div>
         <div className="flex gap-2">
-          <Input placeholder="우편번호 *" value={shipping.postalCode} readOnly onClick={openPostcode}
+          <Input placeholder="우편번호 *" value={shipping.postalCode} readOnly onClick={findAddress}
             className="w-32 cursor-pointer bg-muted/40" />
-          <Button type="button" variant="outline" onClick={openPostcode}>
+          <Button type="button" variant="outline" onClick={findAddress}>
             <Search className="h-4 w-4 mr-1.5" />우편번호 찾기
           </Button>
         </div>
-        <Input placeholder="주소 * (우편번호 찾기로 입력)" value={shipping.address1} readOnly onClick={openPostcode}
+        <Input placeholder="주소 * (우편번호 찾기로 입력)" value={shipping.address1} readOnly onClick={findAddress}
           className="cursor-pointer bg-muted/40" />
         <Input ref={detailRef} placeholder="상세주소 (동·호수)" value={shipping.address2 ?? ''}
           onChange={e => setShipping(p => ({ ...p, address2: e.target.value }))} />

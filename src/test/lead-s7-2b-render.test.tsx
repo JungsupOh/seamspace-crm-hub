@@ -29,6 +29,14 @@ import PartnerContractsSection, { STALE_RESERVATION_HINT, UNLINKED_ISSUE_HINT }
   from '@/components/partners/PartnerContractsSection';
 import { STALE_RESERVATION_MINUTES } from '@/lib/partnerContract';
 import ReceivablesSummary from '@/components/partners/ReceivablesSummary';
+import { todayKst } from '@/lib/leadFollowup';
+
+/** 오늘(KST)에서 n일 전 'YYYY-MM-DD' */
+function daysAgo(n: number) {
+  const d = new Date(`${todayKst()}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - n);
+  return d.toISOString().slice(0, 10);
+}
 
 function Wrap({ children }: { children: ReactNode }) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -278,9 +286,10 @@ describe('미수금 요약', () => {
       { id: 'a', contract_id: 'c1', purchased_on: '2026-09-01', seat_months: 100,
         currency: 'USD', amount: 1000, billing_status: 'billed',
         invoiced_on: '2026-09-01', paid_on: null, paid_amount: null, voided_at: null },
-      { id: 'b', contract_id: 'c1', purchased_on: '2026-10-10', seat_months: 100,
+      // 오늘 기준 40일 전 — 고정 날짜를 쓰면 시간이 지나 60일을 넘겨 시험이 깨진다(2026-12 실제로 깨짐).
+      { id: 'b', contract_id: 'c1', purchased_on: daysAgo(40), seat_months: 100,
         currency: 'USD', amount: 1000, billing_status: 'billed',
-        invoiced_on: '2026-10-10', paid_on: null, paid_amount: null, voided_at: null },
+        invoiced_on: daysAgo(40), paid_on: null, paid_amount: null, voided_at: null },
     ];
     render(<Wrap><ReceivablesSummary /></Wrap>);
     await waitFor(() => expect(screen.getByText(/60일 이상/)).toBeTruthy());
